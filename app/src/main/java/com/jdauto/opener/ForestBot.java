@@ -294,7 +294,7 @@ public class ForestBot {
         int x0 = Math.max(0, x - r), y0 = Math.max(0, y - r);
         int rw = Math.min(VW, x + r) - x0, rh = Math.min(VH, y + r) - y0;
         if (rw <= 0 || rh <= 0 || curImg == null) return 0;
-        Mat roi = new Mat(curImg, new Rect(x0, y0, rw, rh));
+        Mat roi = new Mat(curImg, new org.opencv.core.Rect(x0, y0, rw, rh));
         Mat hsv = new Mat(), m = new Mat();
         double ratio = 0;
         try {
@@ -338,7 +338,7 @@ public class ForestBot {
         int x0 = Math.max(0, x - r), y0 = Math.max(0, y - r);
         int rw = Math.min(VW, x + r) - x0, rh = Math.min(VH, y + r) - y0;
         if (rw <= 0 || rh <= 0 || curImg == null) return false;
-        Mat roi = new Mat(curImg, new Rect(x0, y0, rw, rh));
+        Mat roi = new Mat(curImg, new org.opencv.core.Rect(x0, y0, rw, rh));
         Mat hsv = new Mat(), m = new Mat();
         double ratio = 0;
         try {
