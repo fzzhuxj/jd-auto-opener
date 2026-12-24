@@ -7,11 +7,13 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
 
     <queries>
         <package android:name="com.jingdong.app.mall" />
         <package android:name="com.jd.jdlite" />
         <package android:name="com.eg.android.AlipayGphone" />
+        <package android:name="com.taobao.taobao" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -58,6 +60,13 @@
         <!-- 蚂蚁森林前台启动器：负责点亮屏幕并把支付宝拉到前台，再交给无障碍后台线程执行 -->
         <activity
             android:name=".ForestRunActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
+            android:name=".TaobaoRunnerActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:taskAffinity=""

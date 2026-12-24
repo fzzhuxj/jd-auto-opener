@@ -57,6 +57,64 @@ public class Scheduler {
         }
         schedSp.edit().putStringSet("times", newTimes).apply();
         scheduleForest(context);
+        scheduleTb(context);
+    }
+
+    private static void scheduleTb(Context context) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        SharedPreferences fSp = context.getSharedPreferences("scheduled_tb", Context.MODE_PRIVATE);
+        Set<String> oldTimes = new HashSet<>(fSp.getStringSet("times", new HashSet<String>()));
+        for (String t : oldTimes) {
+            PendingIntent pi = buildTaskPi(context, t, "taobao", PendingIntent.FLAG_NO_CREATE);
+            if (pi != null) { am.cancel(pi); pi.cancel(); }
+        }
+        Set<String> newTimes = new HashSet<>();
+        if (Prefs.isTbEnabled(context)) {
+            for (String time : Prefs.getTbTimes(context)) {
+                long triggerAt = nextTriggerMillis(time);
+                if (triggerAt <= 0) continue;
+                PendingIntent pi = buildTaskPi(context, time, "taobao", PendingIntent.FLAG_UPDATE_CURRENT);
+                try {
+                    if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                    } else {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                    }
+                    newTimes.add(time);
+                } catch (Exception ignored) {}
+            }
+        }
+        fSp.edit().putStringSet("times", newTimes).apply();
+    }
+
+    private static PendingIntent buildTaskPi(Context context, String time, String task, int flags) {
+        Intent intent = new Intent(context, TriggerReceiver.class);
+        intent.setAction("com.jdauto.opener." + task + "_TRIGGER_" + time);
+        intent.setData(Uri.parse("jdauto://" + task + "/" + time));
+        intent.putExtra("task", task);
+        intent.putExtra("time", time);
+        int req = (task + time).hashCode();
+        if (flags == PendingIntent.FLAG_NO_CREATE) {
+            return PendingIntent.getBroadcast(context, req, intent, PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+        }
+        return PendingIntent.getBroadcast(context, req, intent, flags | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    public static String describeNextTb(Context context) {
+        if (!Prefs.isTbEnabled(context)) return "淘宝芭芭农场定时未开启";
+        List<String> times = Prefs.getTbTimes(context);
+        if (times.isEmpty()) return "还没添加淘宝农场时间点";
+        long best = Long.MAX_VALUE;
+        String bestTime = null;
+        for (String t : times) {
+            long ms = nextTriggerMillis(t);
+            if (ms > 0 && ms < best) { best = ms; bestTime = t; }
+        }
+        if (bestTime == null) return "暂无有效淘宝农场时间点";
+        String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
+        String bestDay = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date(best));
+        return "下次淘宝农场：" + (today.equals(bestDay) ? "今天" : "明天") + " " + bestTime;
     }
 
     private static void scheduleForest(Context context) {

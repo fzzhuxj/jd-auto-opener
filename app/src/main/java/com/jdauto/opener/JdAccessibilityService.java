@@ -24,11 +24,50 @@ public class JdAccessibilityService extends AccessibilityService {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private volatile ForestBot runningBot;
+    private volatile TaobaoFarmBot runningTbBot;
     private volatile Thread botThread;
 
+    public boolean isAnyBotRunning() {
+        return (runningBot != null && runningBot.isRunning())
+                || (runningTbBot != null && runningTbBot.isRunning());
+    }
+
+    public void stopAnyBot() {
+        synchronized (this) {
+            if (runningBot != null) runningBot.requestStop();
+            if (runningTbBot != null) runningTbBot.requestStop();
+        }
+        Prefs.setForestStatus(this, "已收到停止指令，正在收尾退出…");
+        Prefs.setTbStatus(this, "已收到停止指令，正在收尾退出…");
+    }
+
+    public synchronized void startTaobaoBot() {
+        if (isAnyBotRunning()) {
+            AppOpener.toast(this, "已有自动任务在运行，请先停止或稍候");
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 30) {
+            Prefs.setTbStatus(this, "当前系统低于安卓 11，不支持无障碍后台截图识图");
+            AppOpener.toast(this, "芭芭农场识图功能需要安卓 11 及以上系统");
+            return;
+        }
+        TaobaoFarmBot bot = new TaobaoFarmBot(this);
+        runningTbBot = bot;
+        botThread = new Thread(() -> {
+            try {
+                bot.run();
+            } catch (Throwable t) {
+                Prefs.setTbStatus(JdAccessibilityService.this, "淘宝农场任务异常结束：" + t.getMessage());
+            } finally {
+                runningTbBot = null;
+            }
+        }, "taobao-farm-thread");
+        botThread.start();
+    }
+
     public synchronized void startForestBot() {
-        if (runningBot != null && runningBot.isRunning()) {
-            AppOpener.toast(this, "森林任务正在运行中，请稍候");
+        if (isAnyBotRunning()) {
+            AppOpener.toast(this, "已有自动任务在运行，请稍候");
             return;
         }
         if (Build.VERSION.SDK_INT < 30) {

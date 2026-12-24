@@ -39,6 +39,10 @@ public class MainActivity extends Activity {
     private TimePicker forestTimePicker;
     private LinearLayout forestTimesContainer;
     private TextView forestNextView, forestStatusView;
+    private Switch tbSwitch;
+    private TimePicker tbTimePicker;
+    private LinearLayout tbTimesContainer;
+    private TextView tbNextView, tbStatusView;
     private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable uiTick = new Runnable() {
         @Override
@@ -49,6 +53,8 @@ public class MainActivity extends Activity {
                 if (Build.VERSION.SDK_INT < 30) next += "\n注意：森林识图需要安卓 11 及以上系统";
                 forestNextView.setText(next);
             }
+            if (tbStatusView != null) tbStatusView.setText("淘宝农场实时状态：" + Prefs.getTbStatus(MainActivity.this));
+            if (tbNextView != null) tbNextView.setText(Scheduler.describeNextTb(MainActivity.this));
             uiHandler.postDelayed(this, 2000);
         }
     };
@@ -207,11 +213,11 @@ public class MainActivity extends Activity {
         fRunBtn.setOnClickListener(v -> startActivity(new Intent(this, ForestRunActivity.class)));
         root.addView(fRunBtn);
 
-        Button fStopBtn = button("停止正在运行的森林任务");
+        Button fStopBtn = button("停止正在运行的自动任务（森林/农场通用）");
         fStopBtn.setOnClickListener(v -> {
             JdAccessibilityService svc = JdAccessibilityService.instance;
-            if (svc != null) svc.stopForestBot();
-            else AppOpener.toast(this, "当前没有正在运行的森林任务");
+            if (svc != null) svc.stopAnyBot();
+            else AppOpener.toast(this, "当前没有正在运行的任务");
         });
         root.addView(fStopBtn);
 
@@ -227,6 +233,61 @@ public class MainActivity extends Activity {
         fTip.setTextColor(Color.parseColor("#666666"));
         root.addView(fTip);
         // ================= 森林区块结束 =================
+
+        // ================= 淘宝芭芭农场区块 =================
+        root.addView(divider());
+        TextView tbTitle = text("淘宝芭芭农场（对应桌面「芭芭农场一键任务.bat」）", 20, true);
+        tbTitle.setTextColor(Color.parseColor("#E65100"));
+        root.addView(tbTitle);
+        TextView tbSub = text("完整四阶段：进芭芭农场开任务弹窗 → 签到+领肥料礼包 → 进度驱动浏览任务 → 外部点击/绿色外部/红色外部任务。内置离线中文识别。", 13, false);
+        tbSub.setTextColor(Color.parseColor("#666666"));
+        root.addView(tbSub);
+
+        tbSwitch = new Switch(this);
+        tbSwitch.setText("启用淘宝芭芭农场每天定时运行");
+        tbSwitch.setTextSize(16);
+        tbSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (binding) return;
+            Prefs.setTbEnabled(this, isChecked);
+            Scheduler.scheduleAll(this);
+            uiTick.run();
+        });
+        root.addView(tbSwitch);
+
+        tbTimePicker = new TimePicker(this);
+        tbTimePicker.setIs24HourView(true);
+        tbTimePicker.setHour(12);
+        tbTimePicker.setMinute(30);
+        root.addView(tbTimePicker);
+
+        Button tbAddBtn = button("＋ 添加淘宝农场时间点");
+        tbAddBtn.setOnClickListener(v -> {
+            Prefs.addTbTime(this, tbTimePicker.getHour(), tbTimePicker.getMinute());
+            Prefs.setTbEnabled(this, true);
+            Scheduler.scheduleAll(this);
+            renderTbTimes();
+            uiTick.run();
+            AppOpener.toast(this, "已添加淘宝农场定时并开启");
+        });
+        root.addView(tbAddBtn);
+
+        tbTimesContainer = new LinearLayout(this);
+        tbTimesContainer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(tbTimesContainer);
+
+        tbNextView = text("", 14, true);
+        tbNextView.setTextColor(Color.parseColor("#E65100"));
+        root.addView(tbNextView);
+
+        Button tbRunBtn = button("立即运行淘宝芭芭农场（完整任务链）");
+        tbRunBtn.setOnClickListener(v -> startActivity(new Intent(this, TaobaoRunnerActivity.class)));
+        root.addView(tbRunBtn);
+
+        tbStatusView = text("", 13, false);
+        tbStatusView.setBackgroundColor(Color.parseColor("#F5F5F5"));
+        tbStatusView.setPadding(dp(10), dp(10), dp(10), dp(10));
+        root.addView(tbStatusView);
+        // ================= 淘宝区块结束 =================
 
         // 立即打开 & 桌面快捷方式
         root.addView(divider());
@@ -290,6 +351,7 @@ public class MainActivity extends Activity {
         setContentView(scroll);
         renderTimes();
         renderForestTimes();
+        renderTbTimes();
     }
 
     @Override
@@ -299,13 +361,46 @@ public class MainActivity extends Activity {
         enableSwitch.setChecked(Prefs.isEnabled(this));
         autoBeanSwitch.setChecked(Prefs.isAutoBean(this));
         forestSwitch.setChecked(Prefs.isForestEnabled(this));
+        tbSwitch.setChecked(Prefs.isTbEnabled(this));
         binding = false;
         refreshStatus();
         renderTimes();
         renderForestTimes();
+        renderTbTimes();
         refreshAccessStatus();
         uiHandler.removeCallbacks(uiTick);
         uiHandler.post(uiTick);
+    }
+
+    private void renderTbTimes() {
+        if (tbTimesContainer == null) return;
+        tbTimesContainer.removeAllViews();
+        List<String> times = Prefs.getTbTimes(this);
+        if (times.isEmpty()) {
+            TextView empty = text("（还没添加淘宝农场时间点）", 13, false);
+            empty.setTextColor(Color.parseColor("#888888"));
+            tbTimesContainer.addView(empty);
+            return;
+        }
+        for (String t : times) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(4), 0, dp(4));
+            TextView tv = text("淘宝农场 每天 " + t, 18, true);
+            tv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(tv);
+            Button del = new Button(this);
+            del.setText("删除");
+            del.setOnClickListener(v -> {
+                Prefs.removeTbTime(MainActivity.this, t);
+                Scheduler.scheduleAll(MainActivity.this);
+                renderTbTimes();
+                uiTick.run();
+            });
+            row.addView(del);
+            tbTimesContainer.addView(row);
+        }
     }
 
     @Override

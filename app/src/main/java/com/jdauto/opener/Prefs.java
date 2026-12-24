@@ -22,6 +22,9 @@ public class Prefs {
     private static final String KEY_FOREST_ENABLED = "forest_enabled";
     private static final String KEY_FOREST_TIMES = "forest_times";
     private static final String KEY_FOREST_STATUS = "forest_status";
+    private static final String KEY_TB_ENABLED = "tb_enabled";
+    private static final String KEY_TB_TIMES = "tb_times";
+    private static final String KEY_TB_STATUS = "tb_status";
 
     public static final String DEFAULT_PKG = "com.jingdong.app.mall";
 
@@ -200,5 +203,60 @@ public class Prefs {
 
     public static String getForestStatus(Context c) {
         return sp(c).getString(KEY_FOREST_STATUS, "还没运行过蚂蚁森林任务");
+    }
+
+    public static boolean isTbEnabled(Context c) {
+        return sp(c).getBoolean(KEY_TB_ENABLED, false);
+    }
+
+    public static void setTbEnabled(Context c, boolean v) {
+        sp(c).edit().putBoolean(KEY_TB_ENABLED, v).apply();
+    }
+
+    public static List<String> getTbTimes(Context c) {
+        String raw = sp(c).getString(KEY_TB_TIMES, "");
+        TreeSet<String> set = new TreeSet<>();
+        if (raw != null && !raw.isEmpty()) {
+            for (String item : raw.split(",")) {
+                String t = item.trim();
+                if (t.matches("\\d{2}:\\d{2}")) set.add(t);
+            }
+        }
+        return new ArrayList<>(set);
+    }
+
+    public static void setTbTimes(Context c, List<String> times) {
+        TreeSet<String> set = new TreeSet<>(times);
+        StringBuilder sb = new StringBuilder();
+        for (String t : set) {
+            if (sb.length() > 0) sb.append(",");
+            sb.append(t);
+        }
+        sp(c).edit().putString(KEY_TB_TIMES, sb.toString()).apply();
+    }
+
+    public static void addTbTime(Context c, int hour, int minute) {
+        List<String> list = getTbTimes(c);
+        String t = String.format(java.util.Locale.US, "%02d:%02d", hour, minute);
+        if (!list.contains(t)) {
+            list.add(t);
+            Collections.sort(list);
+            setTbTimes(c, list);
+        }
+    }
+
+    public static void removeTbTime(Context c, String time) {
+        List<String> list = getTbTimes(c);
+        list.remove(time);
+        setTbTimes(c, list);
+    }
+
+    public static void setTbStatus(Context c, String s) {
+        String ts = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date());
+        sp(c).edit().putString(KEY_TB_STATUS, ts + "  " + s).apply();
+    }
+
+    public static String getTbStatus(Context c) {
+        return sp(c).getString(KEY_TB_STATUS, "还没运行过淘宝芭芭农场任务");
     }
 }
