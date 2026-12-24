@@ -1,0 +1,112 @@
+package com.jdauto.opener;
+
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Build;
+
+import java.util.Calendar;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+public class Scheduler {
+    private static final String SCHEDULED_FILE = "scheduled_times";
+
+    public static void scheduleAll(Context context) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+
+        SharedPreferences schedSp = context.getSharedPreferences(SCHEDULED_FILE, Context.MODE_PRIVATE);
+        Set<String> oldTimes = new HashSet<>(schedSp.getStringSet("times", new HashSet<String>()));
+
+        // 先取消旧闹钟
+        for (String t : oldTimes) {
+            PendingIntent pi = buildTriggerPi(context, t, PendingIntent.FLAG_NO_CREATE);
+            if (pi != null) {
+                am.cancel(pi);
+                pi.cancel();
+            }
+        }
+
+        Set<String> newTimes = new HashSet<>();
+        if (Prefs.isEnabled(context)) {
+            List<String> times = Prefs.getTimes(context);
+            for (String time : times) {
+                long triggerAt = nextTriggerMillis(time);
+                if (triggerAt <= 0) continue;
+                PendingIntent pi = buildTriggerPi(context, time, PendingIntent.FLAG_UPDATE_CURRENT);
+                try {
+                    if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                    } else {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                    }
+                    newTimes.add(time);
+                } catch (SecurityException e) {
+                    try {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                        newTimes.add(time);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        schedSp.edit().putStringSet("times", newTimes).apply();
+    }
+
+    private static PendingIntent buildTriggerPi(Context context, String time, int flags) {
+        Intent intent = new Intent(context, TriggerReceiver.class);
+        intent.setAction("com.jdauto.opener.TRIGGER_" + time);
+        intent.setData(Uri.parse("jdauto://trigger/" + time));
+        intent.putExtra("time", time);
+        int flag = flags | PendingIntent.FLAG_IMMUTABLE;
+        if (flags == PendingIntent.FLAG_NO_CREATE) {
+            return PendingIntent.getBroadcast(context, time.hashCode(), intent, PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+        }
+        return PendingIntent.getBroadcast(context, time.hashCode(), intent, flag);
+    }
+
+    public static long nextTriggerMillis(String hhmm) {
+        try {
+            String[] parts = hhmm.split(":");
+            int hour = Integer.parseInt(parts[0]);
+            int minute = Integer.parseInt(parts[1]);
+            Calendar now = Calendar.getInstance();
+            Calendar next = Calendar.getInstance();
+            next.set(Calendar.HOUR_OF_DAY, hour);
+            next.set(Calendar.MINUTE, minute);
+            next.set(Calendar.SECOND, 0);
+            next.set(Calendar.MILLISECOND, 0);
+            if (next.getTimeInMillis() <= now.getTimeInMillis()) {
+                next.add(Calendar.DAY_OF_YEAR, 1);
+            }
+            return next.getTimeInMillis();
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    public static String describeNext(Context context) {
+        if (!Prefs.isEnabled(context)) return "定时未开启（可手动点下方按钮打开）";
+        List<String> times = Prefs.getTimes(context);
+        if (times.isEmpty()) return "还没添加时间点";
+        long best = Long.MAX_VALUE;
+        String bestTime = null;
+        for (String t : times) {
+            long ms = nextTriggerMillis(t);
+            if (ms > 0 && ms < best) {
+                best = ms;
+                bestTime = t;
+            }
+        }
+        if (bestTime == null) return "暂无有效时间点";
+        String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
+        String bestDay = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date(best));
+        String dayLabel = today.equals(bestDay) ? "今天" : "明天";
+        return "下次触发：" + dayLabel + " " + bestTime;
+    }
+}

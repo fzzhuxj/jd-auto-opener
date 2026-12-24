@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light">
+        <item name="android:colorPrimary">#E1251B</item>
+        <item name="android:colorPrimaryDark">#B71C1C</item>
+        <item name="android:colorAccent">#E1251B</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>
