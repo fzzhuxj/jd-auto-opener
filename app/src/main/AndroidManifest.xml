@@ -11,6 +11,7 @@
     <queries>
         <package android:name="com.jingdong.app.mall" />
         <package android:name="com.jd.jdlite" />
+        <package android:name="com.eg.android.AlipayGphone" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -53,6 +54,14 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_config" />
         </service>
+
+        <!-- 蚂蚁森林前台启动器：负责点亮屏幕并把支付宝拉到前台，再交给无障碍后台线程执行 -->
+        <activity
+            android:name=".ForestRunActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <receiver
             android:name=".TriggerReceiver"

@@ -56,6 +56,69 @@ public class Scheduler {
             }
         }
         schedSp.edit().putStringSet("times", newTimes).apply();
+        scheduleForest(context);
+    }
+
+    private static void scheduleForest(Context context) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        SharedPreferences fSp = context.getSharedPreferences("scheduled_forest", Context.MODE_PRIVATE);
+        Set<String> oldTimes = new HashSet<>(fSp.getStringSet("times", new HashSet<String>()));
+
+        for (String t : oldTimes) {
+            PendingIntent pi = buildForestPi(context, t, PendingIntent.FLAG_NO_CREATE);
+            if (pi != null) {
+                am.cancel(pi);
+                pi.cancel();
+            }
+        }
+
+        Set<String> newTimes = new HashSet<>();
+        if (Prefs.isForestEnabled(context)) {
+            for (String time : Prefs.getForestTimes(context)) {
+                long triggerAt = nextTriggerMillis(time);
+                if (triggerAt <= 0) continue;
+                PendingIntent pi = buildForestPi(context, time, PendingIntent.FLAG_UPDATE_CURRENT);
+                try {
+                    if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                    } else {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                    }
+                    newTimes.add(time);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        fSp.edit().putStringSet("times", newTimes).apply();
+    }
+
+    private static PendingIntent buildForestPi(Context context, String time, int flags) {
+        Intent intent = new Intent(context, TriggerReceiver.class);
+        intent.setAction("com.jdauto.opener.FOREST_TRIGGER_" + time);
+        intent.setData(Uri.parse("jdauto://forest/" + time));
+        intent.putExtra("task", "forest");
+        intent.putExtra("time", time);
+        if (flags == PendingIntent.FLAG_NO_CREATE) {
+            return PendingIntent.getBroadcast(context, ("F" + time).hashCode(), intent, PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+        }
+        return PendingIntent.getBroadcast(context, ("F" + time).hashCode(), intent, flags | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    public static String describeNextForest(Context context) {
+        if (!Prefs.isForestEnabled(context)) return "森林定时未开启";
+        List<String> times = Prefs.getForestTimes(context);
+        if (times.isEmpty()) return "还没添加森林时间点";
+        long best = Long.MAX_VALUE;
+        String bestTime = null;
+        for (String t : times) {
+            long ms = nextTriggerMillis(t);
+            if (ms > 0 && ms < best) { best = ms; bestTime = t; }
+        }
+        if (bestTime == null) return "暂无有效森林时间点";
+        String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
+        String bestDay = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date(best));
+        return "下次森林任务：" + (today.equals(bestDay) ? "今天" : "明天") + " " + bestTime;
     }
 
     private static PendingIntent buildTriggerPi(Context context, String time, int flags) {

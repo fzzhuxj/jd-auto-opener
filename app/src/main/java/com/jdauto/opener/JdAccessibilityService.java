@@ -19,11 +19,158 @@ import android.widget.Toast;
  */
 public class JdAccessibilityService extends AccessibilityService {
 
+    public static volatile JdAccessibilityService instance;
+    public volatile String foregroundPackage = "";
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private volatile ForestBot runningBot;
+    private volatile Thread botThread;
+
+    public synchronized void startForestBot() {
+        if (runningBot != null && runningBot.isRunning()) {
+            AppOpener.toast(this, "森林任务正在运行中，请稍候");
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 30) {
+            Prefs.setForestStatus(this, "当前系统低于安卓 11，不支持无障碍后台截图识图");
+            AppOpener.toast(this, "蚂蚁森林识图功能需要安卓 11 及以上系统");
+            return;
+        }
+        ForestBot bot = new ForestBot(this);
+        runningBot = bot;
+        botThread = new Thread(() -> {
+            try {
+                bot.run();
+            } catch (Throwable t) {
+                Prefs.setForestStatus(JdAccessibilityService.this, "任务异常结束：" + t.getMessage());
+            } finally {
+                runningBot = null;
+            }
+        }, "forest-bot-thread");
+        botThread.start();
+    }
+
+    public synchronized void stopForestBot() {
+        if (runningBot != null) {
+            runningBot.requestStop();
+            Prefs.setForestStatus(this, "已收到停止指令，正在收尾退出…");
+        } else {
+            AppOpener.toast(this, "当前没有正在运行的森林任务");
+        }
+    }
+
+    /** 在任意线程调用：截取当前屏幕并转换为普通软件位图（调用方负责 recycle）。 */
+    public android.graphics.Bitmap takeScreenshotSync() {
+        if (Build.VERSION.SDK_INT < 30) return null;
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final android.graphics.Bitmap[] holder = new android.graphics.Bitmap[1];
+        try {
+            takeScreenshot(android.view.Display.DEFAULT_DISPLAY, getMainExecutor(),
+                    new AccessibilityService.TakeScreenshotCallback() {
+                        @Override
+                        public void onSuccess(ScreenshotResult screenshot) {
+                            android.hardware.HardwareBuffer hw = screenshot.getHardwareBuffer();
+                            try {
+                                android.graphics.Bitmap hwBmp = android.graphics.Bitmap.wrapHardwareBuffer(
+                                        hw, screenshot.getColorSpace());
+                                if (hwBmp != null) {
+                                    holder[0] = hwBmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+                                    hwBmp.recycle();
+                                }
+                            } catch (Exception ignored) {
+                            } finally {
+                                hw.close();
+                                latch.countDown();
+                            }
+                        }
+
+                        @Override
+                        public void onFailure(int errorCode) {
+                            latch.countDown();
+                        }
+                    });
+        } catch (Exception e) {
+            return null;
+        }
+        try {
+            latch.await(4, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return holder[0];
+    }
+
+    public int[] getRealScreenSize() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                android.view.WindowManager wm = (android.view.WindowManager) getSystemService(android.content.Context.WINDOW_SERVICE);
+                android.graphics.Rect r = wm.getCurrentWindowMetrics().getBounds();
+                return new int[]{r.width(), r.height()};
+            } catch (Exception ignored) {
+            }
+        }
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        return new int[]{dm.widthPixels, dm.heightPixels};
+    }
+
+    public boolean tapReal(float x, float y) {
+        Path path = new Path();
+        path.moveTo(x, y);
+        return dispatchSync(new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 80)).build(), 1800);
+    }
+
+    public boolean swipeReal(float x1, float y1, float x2, float y2, long durationMs) {
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        path.lineTo(x2, y2);
+        return dispatchSync(new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, durationMs)).build(),
+                durationMs + 1800);
+    }
+
+    private boolean dispatchSync(GestureDescription g, long timeoutMs) {
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        try {
+            boolean ok = dispatchGesture(g, new GestureResultCallback() {
+                @Override
+                public void onCompleted(GestureDescription gestureDescription) {
+                    latch.countDown();
+                }
+
+                @Override
+                public void onCancelled(GestureDescription gestureDescription) {
+                    latch.countDown();
+                }
+            }, null);
+            if (!ok) return false;
+            latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public boolean pressBack() {
+        return performGlobalAction(GLOBAL_ACTION_BACK);
+    }
+
+    public AccessibilityNodeInfo rootNode() {
+        return getRootInActiveWindow();
+    }
+
+    @Override
+    public void onDestroy() {
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event == null) return;
+        if (event.getPackageName() != null && event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            foregroundPackage = event.getPackageName().toString();
+        }
         String targetPkg = Prefs.getPackageName(this);
         CharSequence pkgCs = event.getPackageName();
         String eventPkg = pkgCs != null ? pkgCs.toString() : "";
@@ -227,6 +374,7 @@ public class JdAccessibilityService extends AccessibilityService {
     @Override
     public void onServiceConnected() {
         super.onServiceConnected();
+        instance = this;
         Prefs.clearNav(this);
     }
 }

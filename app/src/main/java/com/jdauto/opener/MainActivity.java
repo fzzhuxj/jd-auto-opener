@@ -35,6 +35,23 @@ public class MainActivity extends Activity {
     private Switch enableSwitch;
     private Switch autoBeanSwitch;
     private TextView accessStatusView;
+    private Switch forestSwitch;
+    private TimePicker forestTimePicker;
+    private LinearLayout forestTimesContainer;
+    private TextView forestNextView, forestStatusView;
+    private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable uiTick = new Runnable() {
+        @Override
+        public void run() {
+            if (forestStatusView != null) forestStatusView.setText("森林实时状态：" + Prefs.getForestStatus(MainActivity.this));
+            if (forestNextView != null) {
+                String next = Scheduler.describeNextForest(MainActivity.this);
+                if (Build.VERSION.SDK_INT < 30) next += "\n注意：森林识图需要安卓 11 及以上系统";
+                forestNextView.setText(next);
+            }
+            uiHandler.postDelayed(this, 2000);
+        }
+    };
     private boolean binding = false;
 
     private int dp(int v) {
@@ -141,6 +158,76 @@ public class MainActivity extends Activity {
         timesContainer.setOrientation(LinearLayout.VERTICAL);
         root.addView(timesContainer);
 
+        // ================= 支付宝蚂蚁森林区块 =================
+        root.addView(divider());
+        TextView fTitle = text("支付宝蚂蚁森林（手机独立运行，不用电脑）", 20, true);
+        fTitle.setTextColor(Color.parseColor("#2E7D32"));
+        root.addView(fTitle);
+        TextView fSub = text("自动完成：进森林 → 收自己能量 → 遍历好友（一键收/X2/猪宝/复活）→ 领奖励与森林寻宝抽奖。", 13, false);
+        fSub.setTextColor(Color.parseColor("#666666"));
+        root.addView(fSub);
+
+        forestSwitch = new Switch(this);
+        forestSwitch.setText("启用森林每天定时自动收能量");
+        forestSwitch.setTextSize(16);
+        forestSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (binding) return;
+            Prefs.setForestEnabled(this, isChecked);
+            Scheduler.scheduleAll(this);
+            uiTick.run();
+        });
+        root.addView(forestSwitch);
+
+        forestTimePicker = new TimePicker(this);
+        forestTimePicker.setIs24HourView(true);
+        forestTimePicker.setHour(7);
+        forestTimePicker.setMinute(30);
+        root.addView(forestTimePicker);
+
+        Button fAddBtn = button("＋ 添加森林运行时间点");
+        fAddBtn.setOnClickListener(v -> {
+            Prefs.addForestTime(this, forestTimePicker.getHour(), forestTimePicker.getMinute());
+            Prefs.setForestEnabled(this, true);
+            Scheduler.scheduleAll(this);
+            renderForestTimes();
+            uiTick.run();
+            AppOpener.toast(this, "已添加森林定时并开启");
+        });
+        root.addView(fAddBtn);
+
+        forestTimesContainer = new LinearLayout(this);
+        forestTimesContainer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(forestTimesContainer);
+
+        forestNextView = text("", 14, true);
+        forestNextView.setTextColor(Color.parseColor("#2E7D32"));
+        root.addView(forestNextView);
+
+        Button fRunBtn = button("立即运行蚂蚁森林（收能量 + 领奖励）");
+        fRunBtn.setOnClickListener(v -> startActivity(new Intent(this, ForestRunActivity.class)));
+        root.addView(fRunBtn);
+
+        Button fStopBtn = button("停止正在运行的森林任务");
+        fStopBtn.setOnClickListener(v -> {
+            JdAccessibilityService svc = JdAccessibilityService.instance;
+            if (svc != null) svc.stopForestBot();
+            else AppOpener.toast(this, "当前没有正在运行的森林任务");
+        });
+        root.addView(fStopBtn);
+
+        forestStatusView = text("", 13, false);
+        forestStatusView.setBackgroundColor(Color.parseColor("#F5F5F5"));
+        forestStatusView.setPadding(dp(10), dp(10), dp(10), dp(10));
+        root.addView(forestStatusView);
+
+        TextView fTip = text("运行注意：\n"
+                + "· 首次请点上方「立即运行」测试，运行期间不要手动碰屏幕（约 5~8 分钟）。\n"
+                + "· 定时自动跑时需要手机已登录支付宝；若手机有锁屏密码，到点会点亮屏幕，但需你解锁后才继续（无密码锁屏可直接自动跑）。\n"
+                + "· 抽奖页里 4 个需 OCR 识别的特殊浏览任务暂自动跳过，不点任何购买/游戏按钮。", 12, false);
+        fTip.setTextColor(Color.parseColor("#666666"));
+        root.addView(fTip);
+        // ================= 森林区块结束 =================
+
         // 立即打开 & 桌面快捷方式
         root.addView(divider());
         Button nowBtn = button("立即测试完整流程（开京东 → 我的 → 京豆）");
@@ -202,6 +289,7 @@ public class MainActivity extends Activity {
 
         setContentView(scroll);
         renderTimes();
+        renderForestTimes();
     }
 
     @Override
@@ -210,10 +298,51 @@ public class MainActivity extends Activity {
         binding = true;
         enableSwitch.setChecked(Prefs.isEnabled(this));
         autoBeanSwitch.setChecked(Prefs.isAutoBean(this));
+        forestSwitch.setChecked(Prefs.isForestEnabled(this));
         binding = false;
         refreshStatus();
         renderTimes();
+        renderForestTimes();
         refreshAccessStatus();
+        uiHandler.removeCallbacks(uiTick);
+        uiHandler.post(uiTick);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        uiHandler.removeCallbacks(uiTick);
+    }
+
+    private void renderForestTimes() {
+        if (forestTimesContainer == null) return;
+        forestTimesContainer.removeAllViews();
+        List<String> times = Prefs.getForestTimes(this);
+        if (times.isEmpty()) {
+            TextView empty = text("（还没添加森林时间点，选好时间后点「添加森林运行时间点」）", 13, false);
+            empty.setTextColor(Color.parseColor("#888888"));
+            forestTimesContainer.addView(empty);
+            return;
+        }
+        for (String t : times) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(4), 0, dp(4));
+            TextView tv = text("森林 每天 " + t, 18, true);
+            tv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(tv);
+            Button del = new Button(this);
+            del.setText("删除");
+            del.setOnClickListener(v -> {
+                Prefs.removeForestTime(MainActivity.this, t);
+                Scheduler.scheduleAll(MainActivity.this);
+                renderForestTimes();
+                uiTick.run();
+            });
+            row.addView(del);
+            forestTimesContainer.addView(row);
+        }
     }
 
     private void refreshAccessStatus() {
