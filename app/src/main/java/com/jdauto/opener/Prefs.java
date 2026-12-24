@@ -14,6 +14,11 @@ public class Prefs {
     private static final String KEY_PACKAGE = "package_name";
     private static final String KEY_TIMES = "times";
     private static final String KEY_LAST_FIRE = "last_fire_desc";
+    private static final String KEY_AUTO_BEAN = "auto_bean";
+    private static final String KEY_NAV_DEADLINE = "nav_deadline";
+    private static final String KEY_NAV_PHASE = "nav_phase";
+    private static final String KEY_NAV_CLICK_AT = "nav_click_at";
+    private static final String KEY_NAV_FALLBACKS = "nav_fallbacks";
 
     public static final String DEFAULT_PKG = "com.jingdong.app.mall";
 
@@ -84,5 +89,58 @@ public class Prefs {
 
     public static String getLastFireDesc(Context c) {
         return sp(c).getString(KEY_LAST_FIRE, "还没有触发过");
+    }
+
+    public static boolean isAutoBean(Context c) {
+        return sp(c).getBoolean(KEY_AUTO_BEAN, true);
+    }
+
+    public static void setAutoBean(Context c, boolean v) {
+        sp(c).edit().putBoolean(KEY_AUTO_BEAN, v).apply();
+    }
+
+    public static void armNav(Context c) {
+        if (!isAutoBean(c)) return;
+        sp(c).edit()
+                .putLong(KEY_NAV_DEADLINE, System.currentTimeMillis() + 90_000L)
+                .putInt(KEY_NAV_PHASE, 0)
+                .putLong(KEY_NAV_CLICK_AT, System.currentTimeMillis())
+                .putInt(KEY_NAV_FALLBACKS, 0)
+                .apply();
+    }
+
+    public static void clearNav(Context c) {
+        sp(c).edit()
+                .putLong(KEY_NAV_DEADLINE, 0L)
+                .putInt(KEY_NAV_PHASE, 0)
+                .apply();
+    }
+
+    public static long getNavDeadline(Context c) {
+        return sp(c).getLong(KEY_NAV_DEADLINE, 0L);
+    }
+
+    public static int getNavPhase(Context c) {
+        return sp(c).getInt(KEY_NAV_PHASE, 0);
+    }
+
+    public static void setNavPhase(Context c, int phase) {
+        sp(c).edit().putInt(KEY_NAV_PHASE, phase).apply();
+    }
+
+    public static long getNavClickAt(Context c) {
+        return sp(c).getLong(KEY_NAV_CLICK_AT, 0L);
+    }
+
+    public static void setNavClickAt(Context c, long t) {
+        sp(c).edit().putLong(KEY_NAV_CLICK_AT, t).apply();
+    }
+
+    public static int getNavFallbacks(Context c) {
+        return sp(c).getInt(KEY_NAV_FALLBACKS, 0);
+    }
+
+    public static void incNavFallbacks(Context c) {
+        sp(c).edit().putInt(KEY_NAV_FALLBACKS, getNavFallbacks(c) + 1).apply();
     }
 }

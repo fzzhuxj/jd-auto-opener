@@ -24,6 +24,7 @@ public class AppOpener {
         try {
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             context.startActivity(launch);
+            Prefs.armNav(context);
             return true;
         } catch (Exception e) {
             return false;

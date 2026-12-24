@@ -33,6 +33,8 @@ public class MainActivity extends Activity {
     private TimePicker timePicker;
     private LinearLayout timesContainer;
     private Switch enableSwitch;
+    private Switch autoBeanSwitch;
+    private TextView accessStatusView;
     private boolean binding = false;
 
     private int dp(int v) {
@@ -81,6 +83,29 @@ public class MainActivity extends Activity {
         });
         root.addView(enableSwitch);
 
+        // 自动点「我的 → 我的京豆」开关
+        autoBeanSwitch = new Switch(this);
+        autoBeanSwitch.setText("打开后自动点进「我的 → 我的京豆」");
+        autoBeanSwitch.setTextSize(16);
+        autoBeanSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (binding) return;
+            Prefs.setAutoBean(this, isChecked);
+        });
+        root.addView(autoBeanSwitch);
+
+        accessStatusView = text("", 13, true);
+        root.addView(accessStatusView);
+        Button accessBtn = button("开启无障碍权限（自动点「我的」「京豆」必须先开这个）");
+        accessBtn.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                AppOpener.toast(this, "请在列表里找到「自动开京东（自动点我的京豆）」并打开开关");
+            } catch (Exception e) {
+                AppOpener.toast(this, "请去系统设置 → 无障碍 里手动开启");
+            }
+        });
+        root.addView(accessBtn);
+
         // 包名设置
         root.addView(text("要打开的 App 包名（默认就是京东）", 14, true));
         pkgInput = new EditText(this);
@@ -118,7 +143,7 @@ public class MainActivity extends Activity {
 
         // 立即打开 & 桌面快捷方式
         root.addView(divider());
-        Button nowBtn = button("立即打开京东（先测一下能不能拉起）");
+        Button nowBtn = button("立即测试完整流程（开京东 → 我的 → 京豆）");
         nowBtn.setOnClickListener(v -> {
             String pkg = pkgInput.getText().toString().trim();
             Prefs.setPackageName(this, pkg);
@@ -169,7 +194,8 @@ public class MainActivity extends Activity {
         TextView footer = text("小提示：\n"
                 + "· 小米/红米：在「应用管理 → 自动开京东」里把【自启动】和【后台弹出界面】都设为允许，锁屏定时也能直接弹出京东。\n"
                 + "· 华为/荣耀/OPPO/vivo：在应用详情里允许「自启动 / 后台活动」，并把耗电管理设为「不限制」。\n"
-                + "· 若到点只弹了通知而没直接进京东，点通知即可秒进（这是系统对后台拉起的限制）。", 13, false);
+                + "· 若到点只弹了通知而没直接进京东，点通知即可秒进（这是系统对后台拉起的限制）。\n"
+                + "· 自动点「我的京豆」原理：无障碍服务只在每次刚打开京东的 90 秒内帮你点这两下，做完就停工，平时刷京东完全不受干扰。", 13, false);
         footer.setTextColor(Color.parseColor("#555555"));
         footer.setPadding(0, dp(14), 0, dp(30));
         root.addView(footer);
@@ -183,9 +209,28 @@ public class MainActivity extends Activity {
         super.onResume();
         binding = true;
         enableSwitch.setChecked(Prefs.isEnabled(this));
+        autoBeanSwitch.setChecked(Prefs.isAutoBean(this));
         binding = false;
         refreshStatus();
         renderTimes();
+        refreshAccessStatus();
+    }
+
+    private void refreshAccessStatus() {
+        if (accessStatusView == null) return;
+        boolean on = isAccessibilityOn();
+        accessStatusView.setText(on ? "✓ 无障碍已开启：到点会自动帮你点进「我的京豆」" : "✗ 无障碍未开启：开了才能自动点「我的」和「京豆」");
+        accessStatusView.setTextColor(on ? Color.parseColor("#2E7D32") : Color.parseColor("#D32F2F"));
+    }
+
+    private boolean isAccessibilityOn() {
+        String enabled = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        if (enabled == null) return false;
+        String pkg = getPackageName();
+        for (String comp : enabled.split(":")) {
+            if (comp.startsWith(pkg + "/")) return true;
+        }
+        return false;
     }
 
     private void checkPermissionsAndPrompt() {
