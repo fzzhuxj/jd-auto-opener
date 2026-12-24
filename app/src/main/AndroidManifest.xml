@@ -72,6 +72,14 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- 通用任务启动器（支持手动、定时与无线调试触发） -->
+        <activity
+            android:name=".BotRunnerActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <receiver
             android:name=".TriggerReceiver"
             android:exported="false" />

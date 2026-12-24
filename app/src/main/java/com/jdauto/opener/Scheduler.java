@@ -17,47 +17,35 @@ public class Scheduler {
     private static final String SCHEDULED_FILE = "scheduled_times";
 
     public static void scheduleAll(Context context) {
+        // 取消历史已排闹钟，本版本不新增任何定时任务
+        cancelTaskAlarms(context, new String[]{"forest", "taobao", "jdchain", "alichain", "all"});
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-        if (am == null) return;
-
-        SharedPreferences schedSp = context.getSharedPreferences(SCHEDULED_FILE, Context.MODE_PRIVATE);
-        Set<String> oldTimes = new HashSet<>(schedSp.getStringSet("times", new HashSet<String>()));
-
-        // 先取消旧闹钟
-        for (String t : oldTimes) {
-            PendingIntent pi = buildTriggerPi(context, t, PendingIntent.FLAG_NO_CREATE);
-            if (pi != null) {
-                am.cancel(pi);
-                pi.cancel();
+        if (am != null) {
+            List<String> times = Prefs.getTimes(context);
+            for (String t : times) {
+                PendingIntent pi = buildTriggerPi(context, t, PendingIntent.FLAG_NO_CREATE);
+                if (pi != null) { am.cancel(pi); pi.cancel(); }
             }
         }
+        context.getSharedPreferences(SCHEDULED_FILE, Context.MODE_PRIVATE).edit().clear().apply();
+        context.getSharedPreferences("scheduled_forest", Context.MODE_PRIVATE).edit().clear().apply();
+        context.getSharedPreferences("scheduled_tb", Context.MODE_PRIVATE).edit().clear().apply();
+    }
 
-        Set<String> newTimes = new HashSet<>();
-        if (Prefs.isEnabled(context)) {
-            List<String> times = Prefs.getTimes(context);
-            for (String time : times) {
-                long triggerAt = nextTriggerMillis(time);
-                if (triggerAt <= 0) continue;
-                PendingIntent pi = buildTriggerPi(context, time, PendingIntent.FLAG_UPDATE_CURRENT);
-                try {
-                    if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
-                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
-                    } else {
-                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
-                    }
-                    newTimes.add(time);
-                } catch (SecurityException e) {
-                    try {
-                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
-                        newTimes.add(time);
-                    } catch (Exception ignored) {
-                    }
+    private static void cancelTaskAlarms(Context context, String[] taskIds) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        String[] spNames = {"scheduled_times", "scheduled_forest", "scheduled_tb", "scheduled_jdchain", "scheduled_alichain", "scheduled_all"};
+        for (String spName : spNames) {
+            SharedPreferences sp = context.getSharedPreferences(spName, Context.MODE_PRIVATE);
+            Set<String> ts = new HashSet<>(sp.getStringSet("times", new HashSet<String>()));
+            for (String t : ts) {
+                for (String taskId : taskIds) {
+                    PendingIntent pi = buildTaskPi(context, t, taskId, PendingIntent.FLAG_NO_CREATE);
+                    if (pi != null) { am.cancel(pi); pi.cancel(); }
                 }
             }
         }
-        schedSp.edit().putStringSet("times", newTimes).apply();
-        scheduleForest(context);
-        scheduleTb(context);
     }
 
     private static void scheduleTb(Context context) {

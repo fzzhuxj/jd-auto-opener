@@ -1,0 +1,309 @@
+package com.jdauto.opener;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** 移植 alipay_manor_draw.py：支付宝蚂蚁庄园「装扮抽抽乐」签到 + 浏览 + 外卖红包 + 抽奖。 */
+public class AlipayManorDrawBot extends BaseTaskBot {
+    private static final String ALIPAY_PKG = "com.eg.android.AlipayGphone";
+    private static final Pattern P_NUM = Pattern.compile("(\\d+)");
+
+    private static class Hit {
+        double x, y;
+        String t;
+        Hit(double x, double y, String t) { this.x = x; this.y = y; this.t = t; }
+    }
+
+    private static class Tab {
+        double x, y;
+        String name;
+        Tab(double x, double y, String n) { this.x = x; this.y = y; name = n; }
+    }
+
+    public AlipayManorDrawBot(JdAccessibilityService svc) {
+        super(svc, Prefs.KEY_ALI_STATUS);
+    }
+
+    private boolean isAlipay() { return pkg().contains("AlipayGphone"); }
+
+    private Item findText(List<Item> bl, int xMin, int xMax, int yMin, int yMax, String... kws) {
+        for (Item b : bl) {
+            double cx = b.cx(), cy = b.cy();
+            if (cx < xMin || cx > xMax || cy < yMin || cy > yMax) continue;
+            for (String k : kws) if (b.label.contains(k)) return b;
+        }
+        return null;
+    }
+
+    private Item findText(List<Item> bl, String... kws) {
+        return findText(bl, 0, 1280, 0, 2772, kws);
+    }
+
+    private Hit rowButton(List<Item> bl, String[] titleKws, String[] btnKws, int yTol, int xMin) {
+        for (Item b : bl) {
+            boolean tHit = false;
+            for (String k : titleKws) if (b.label.contains(k)) { tHit = true; break; }
+            if (!tHit) continue;
+            double tx = b.cx(), ty = b.cy();
+            if (tx > 960) continue;
+            List<double[]> cands = new ArrayList<>();
+            for (Item c : bl) {
+                double cx = c.cx(), cy = c.cy();
+                String ct = c.label;
+                if (ct.contains("已领取") || ct.contains("已完成")) continue;
+                boolean bHit = false;
+                for (String k : btnKws) if (ct.contains(k)) { bHit = true; break; }
+                if (bHit && cx >= xMin && Math.abs(cy - ty) <= yTol) {
+                    cands.add(new double[]{Math.abs(cy - ty), cx, cy, 0});
+                    // 用临时映射存文本：借助列表索引
+                    cands.get(cands.size() - 1)[3] = bl.indexOf(c);
+                }
+            }
+            if (!cands.isEmpty()) {
+                Collections.sort(cands, (a, c) -> Double.compare(a[0], c[0]));
+                double[] best = cands.get(0);
+                Item cb = bl.get((int) best[3]);
+                return new Hit(best[1], best[2], cb.label);
+            }
+        }
+        return null;
+    }
+
+    private void swipeStd(int y1, int y2, long durMs, double waitSec) {
+        swipeVertical(y1, y2, durMs, waitSec);
+    }
+
+    private boolean onChouchoule() {
+        List<Item> bl = ocr();
+        return findText(bl, "装扮抽抽乐") != null && findText(bl, "立即抽奖") != null;
+    }
+
+    private boolean toAlipayHome() {
+        for (int i = 0; i < 10; i++) {
+            checkStop();
+            if (!isAlipay()) {
+                home();
+                sleep(1.0);
+                launchPkg(ALIPAY_PKG);
+                sleep(4.0);
+                continue;
+            }
+            List<Item> bl = ocr();
+            if (findText(bl, 900, 1280, 600, 1100, "蚂蚁庄园") != null) return true;
+            back();
+            sleep(1.2);
+        }
+        return false;
+    }
+
+    private boolean closePromoPopup() {
+        List<Item> bl = ocr();
+        if (findText(bl, "限定装扮来啦", "解锁龙江冰雪奇遇") != null && findText(bl, "去看看") != null) {
+            tapV(616, 2178);
+            sleep(2.0);
+            return true;
+        }
+        return false;
+    }
+
+    private boolean enterManor() {
+        if (!toAlipayHome()) return false;
+        List<Item> bl = ocr();
+        Item b = findText(bl, 900, 1280, 600, 1100, "蚂蚁庄园");
+        if (b == null) return false;
+        tapV(b.cx(), b.cy() - 70);
+        sleep(4.5);
+        closePromoPopup();
+        List<Item> after = ocr();
+        return findText(after, "领饲料", "去捐蛋", "小鸡乐园") != null;
+    }
+
+    private boolean enterChouchoule() {
+        List<Item> bl = ocr();
+        Item b = findText(bl, 0, 1280, 1100, 1600, "抽抽乐");
+        if (b != null) { tapV(b.cx(), b.cy()); sleep(4.0); }
+        else { tapV(467, 1322); sleep(4.0); }
+
+        List<Item> bl2 = ocr();
+        Item b2 = findText(bl2, 0, 1280, 2000, 2500, "抽抽乐");
+        if (b2 != null) { tapV(b2.cx(), b2.cy() - 120); sleep(4.5); }
+        else { tapV(592, 2150); sleep(4.5); }
+
+        return findText(ocr(), "立即抽奖", "一键连抽") != null;
+    }
+
+    private void topOfPage(int n) {
+        for (int i = 0; i < n; i++) swipeStd(800, 2400, 350, 0.4);
+    }
+
+    private void scrollToTasks(int n) {
+        for (int i = 0; i < n; i++) swipeStd(2300, 1300, 450, 1.0);
+    }
+
+    private List<Tab> detectTabs() {
+        List<Item> bl = ocr();
+        List<Tab> tabs = new ArrayList<>();
+        for (Item b : bl) {
+            double cx = b.cx(), cy = b.cy();
+            String t = b.label;
+            if (cy < 280 || cy > 370 || cx < 150 || cx > 1150) continue;
+            if (containsAny(t, "限定IP", "规则", "装扮抽抽乐")) continue;
+            if (b.w() > 420 || t.length() < 2) continue;
+            boolean dup = false;
+            for (Tab o : tabs) if (Math.abs(cx - o.x) < 120) { dup = true; break; }
+            if (!dup) tabs.add(new Tab(cx, cy, t));
+        }
+        Collections.sort(tabs, (a, c) -> Double.compare(a.x, c.x));
+        return tabs;
+    }
+
+    private int chances() {
+        List<Item> bl = ocr();
+        Item b = findText(bl, 0, 1280, 0, 200, "还剩");
+        if (b != null) {
+            String t = b.label.replace("O", "0").replace("o", "0").replace("口", "0");
+            Matcher m = P_NUM.matcher(t);
+            if (m.find()) {
+                try { return Integer.parseInt(m.group(1)); } catch (Exception ignored) {}
+            }
+        }
+        return 1;
+    }
+
+    private void doSign() {
+        for (int i = 0; i < 3; i++) {
+            checkStop();
+            List<Item> bl = ocr();
+            Hit hit = rowButton(bl, new String[]{"每日签到"}, new String[]{"领取"}, 90, 960);
+            if (hit != null) { tapV(hit.x, hit.y); sleep(2.5); }
+            else break;
+        }
+    }
+
+    private Hit browseRow(List<Item> bl, String... btnKws) {
+        Item task = findText(bl, 280, 950, 600, 2650, "逛一逛", "逛逛");
+        if (task == null) return null;
+        return rowButton(bl, new String[]{"逛一逛", "逛逛"}, btnKws, 90, 960);
+    }
+
+    private void doBrowse(int maxRounds) {
+        for (int i = 0; i < maxRounds; i++) {
+            checkStop();
+            Hit hit = browseRow(ocr(), "去完成", "领取");
+            if (hit == null) { status("【庄园抽抽乐】无待办浏览任务"); break; }
+            if ("领取".equals(hit.t)) {
+                tapV(hit.x, hit.y); sleep(2.5); continue;
+            }
+            status("【庄园抽抽乐】进入浏览任务，滑动浏览并关闭猜价格弹窗…");
+            tapV(hit.x, hit.y);
+            sleep(5.0);
+            for (int s = 0; s < 8; s++) {
+                swipeStd(2200, 900, 450, 3.0);
+                Item giveUp = findText(ocr(), "放弃奖励");
+                if (giveUp != null) { tapV(giveUp.cx(), giveUp.cy()); sleep(1.5); }
+            }
+            back();
+            sleep(3.0);
+            Hit hit2 = null;
+            for (int extra = 0; extra < 3; extra++) {
+                hit2 = browseRow(ocr(), "领取");
+                if (hit2 != null) break;
+                if (extra == 0) scrollToTasks(1);
+                else { topOfPage(1); scrollToTasks(2); }
+            }
+            if (hit2 != null) { tapV(hit2.x, hit2.y); sleep(2.5); }
+            else status("【庄园抽抽乐】浏览后未找到领取按钮");
+        }
+    }
+
+    private void doRedpacket() {
+        List<Item> bl = ocr();
+        if (findText(bl, "外卖红包", "领红包") == null) return;
+        Hit hit = rowButton(bl, new String[]{"外卖红包", "领红包"}, new String[]{"去完成", "领取"}, 90, 960);
+        if (hit == null) return;
+        if ("领取".equals(hit.t)) { tapV(hit.x, hit.y); sleep(2.5); return; }
+        status("【庄园抽抽乐】领取大额外卖红包（不点去使用/下单）…");
+        tapV(hit.x, hit.y);
+        sleep(5.0);
+        Item one = findText(ocr(), "一键领取", "立即领取");
+        if (one != null) { tapV(one.cx(), one.cy()); sleep(3.0); }
+        back();
+        sleep(3.0);
+        Hit hit2 = rowButton(ocr(), new String[]{"外卖红包", "领红包"}, new String[]{"领取"}, 90, 960);
+        if (hit2 == null) {
+            scrollToTasks(1);
+            hit2 = rowButton(ocr(), new String[]{"外卖红包", "领红包"}, new String[]{"领取"}, 90, 960);
+        }
+        if (hit2 != null) { tapV(hit2.x, hit2.y); sleep(2.5); }
+    }
+
+    private void doDraw() {
+        topOfPage(5);
+        List<Item> bl = ocr();
+        Item b = findText(bl, 0, 1280, 1300, 1900, "立即抽奖");
+        if (b == null) b = findText(bl, 0, 1280, 0, 500, "立即抽奖");
+        if (b == null) { status("【庄园抽抽乐】未找到「立即抽奖」按钮"); return; }
+        int c = chances();
+        if (c <= 0) { status("【庄园抽抽乐】剩余 0 次抽奖机会，跳过"); return; }
+        status("【庄园抽抽乐】点击立即抽奖（剩余约 " + c + " 次）…");
+        tapV(b.cx(), b.cy());
+        sleep(5.0);
+        List<Item> bl2 = ocr();
+        if (findText(bl2, "恭喜抽中", "开心收下") != null) {
+            Item win = findText(bl2, "开心收下");
+            if (win != null) { tapV(win.cx(), win.cy()); sleep(2.5); }
+        }
+        Item got = findText(ocr(), "我知道了");
+        if (got != null) { tapV(got.cx(), got.cy()); sleep(2.0); }
+    }
+
+    @Override
+    protected int runCode() {
+        if (!isAlipay()) { launchPkg(ALIPAY_PKG); sleep(4.0); }
+        if (onChouchoule()) {
+            status("【庄园抽抽乐】已在装扮抽抽乐页，跳过导航");
+        } else {
+            status("【庄园抽抽乐】进入支付宝蚂蚁庄园…");
+            boolean ok = false;
+            for (int i = 0; i < 2; i++) if (enterManor()) { ok = true; break; }
+            if (!ok) { status("【庄园抽抽乐】未能进入蚂蚁庄园"); return 2; }
+
+            status("【庄园抽抽乐】进入装扮抽抽乐…");
+            ok = false;
+            for (int i = 0; i < 2; i++) {
+                if (enterChouchoule()) { ok = true; break; }
+                enterManor();
+            }
+            if (!ok) { status("【庄园抽抽乐】未能进入装扮抽抽乐"); return 3; }
+        }
+
+        List<Tab> tabs = detectTabs();
+        status("【庄园抽抽乐】识别到 " + tabs.size() + " 个页签");
+        if (tabs.isEmpty()) tabs.add(new Tab(0, 0, "默认"));
+        for (int idx = 0; idx < tabs.size(); idx++) {
+            checkStop();
+            Tab t = tabs.get(idx);
+            status("【庄园抽抽乐】处理页签 " + (idx + 1) + "/" + tabs.size() + "：" + t.name);
+            topOfPage(5);
+            if (t.x != 0) {
+                List<Tab> cur = detectTabs();
+                Tab match = null;
+                for (Tab c : cur) if (c.name.equals(t.name)) { match = c; break; }
+                if (match != null) { tapV(match.x, match.y); sleep(3.0); }
+                else { tapV(t.x, t.y); sleep(3.0); }
+            }
+            scrollToTasks(3);
+            doSign();
+            doBrowse(3);
+            doRedpacket();
+            doDraw();
+            Item win = findText(ocr(), "开心收下");
+            if (win != null) { tapV(win.cx(), win.cy()); sleep(2.0); }
+        }
+        status("【庄园抽抽乐】装扮抽抽乐任务已结束");
+        return 0;
+    }
+}

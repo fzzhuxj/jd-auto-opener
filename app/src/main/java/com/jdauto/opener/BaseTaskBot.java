@@ -1,0 +1,375 @@
+package com.jdauto.opener;
+
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.PowerManager;
+import android.util.Log;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 5 个新移植脚本的共用基座：
+ * - 坐标统一使用虚拟画布 1280x2772，与电脑原脚本完全一致；
+ * - 支持「界面节点 + 离线 OCR」双通道感知；
+ * - 所有睡眠和动作前都会检查停止标记，点停止后几秒内退出。
+ */
+public abstract class BaseTaskBot {
+    public static final int VW = 1280;
+    public static final int VH = 2772;
+
+    protected static class StopException extends RuntimeException {}
+
+    /** 返回码：0 正常完成，1 导航/进入失败，2 遇到安全验证（或原脚本约定的退出码 2），130 手动停止。 */
+    public static class Item {
+        public String text = "";
+        public String desc = "";
+        public String label = "";
+        public int x1, y1, x2, y2;
+        public boolean fromOcr;
+
+        public Item(String text, String desc, int x1, int y1, int x2, int y2, boolean fromOcr) {
+            this.text = text == null ? "" : text;
+            this.desc = desc == null ? "" : desc;
+            this.label = this.text.isEmpty() ? this.desc : this.text;
+            this.x1 = x1; this.y1 = y1; this.x2 = x2; this.y2 = y2;
+            this.fromOcr = fromOcr;
+        }
+
+        public double cx() { return (x1 + x2) / 2.0; }
+        public double cy() { return (y1 + y2) / 2.0; }
+        public int w() { return x2 - x1; }
+        public int h() { return y2 - y1; }
+        public boolean valid() { return w() > 8 && h() > 8; }
+
+        public boolean hit(String kw) {
+            return (label != null && label.contains(kw)) || (desc != null && desc.contains(kw));
+        }
+
+        public boolean exact(String kw) {
+            return label.trim().equals(kw) || text.trim().equals(kw) || desc.trim().equals(kw);
+        }
+    }
+
+    public static class Pos {
+        public final double x, y;
+        public Pos(double x, double y) { this.x = x; this.y = y; }
+    }
+
+    protected final JdAccessibilityService svc;
+    protected final Context ctx;
+    protected volatile boolean running = false;
+    protected volatile boolean stopRequested = false;
+    public volatile int lastExitCode = 0;
+
+    protected int realW, realH;
+    private PowerManager.WakeLock cpuLock, screenLock;
+
+    protected String statusKey = Prefs.KEY_JD_STATUS;
+    protected String mirrorKey = null;
+    protected String mirrorPrefix = "";
+
+    private List<Item> senseCache = null;
+
+    public BaseTaskBot(JdAccessibilityService svc, String statusKey) {
+        this.svc = svc;
+        this.ctx = svc.getApplicationContext();
+        this.statusKey = statusKey;
+        int[] sz = svc.getRealScreenSize();
+        this.realW = sz[0];
+        this.realH = sz[1];
+    }
+
+    public boolean isRunning() { return running; }
+    public void requestStop() { stopRequested = true; }
+
+    public void setMirror(String mirrorKey, String mirrorPrefix) {
+        this.mirrorKey = mirrorKey;
+        this.mirrorPrefix = mirrorPrefix;
+    }
+
+    protected abstract int runCode();
+
+    public final void run() {
+        running = true;
+        stopRequested = false;
+        PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+        try {
+            if (pm != null) {
+                try {
+                    cpuLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jdauto:taskCpu");
+                    cpuLock.acquire(40 * 60 * 1000L);
+                } catch (Exception ignored) {}
+                try {
+                    screenLock = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ON_AFTER_RELEASE, "jdauto:taskScr");
+                    screenLock.acquire(38 * 60 * 1000L);
+                } catch (Exception ignored) {}
+            }
+            lastExitCode = runCode();
+        } catch (StopException se) {
+            lastExitCode = 130;
+            status("已手动停止");
+        } catch (Throwable t) {
+            lastExitCode = 3;
+            status("异常结束：" + t.getClass().getSimpleName() + (t.getMessage() != null ? " " + t.getMessage() : ""));
+            Log.e("JdAutoBot", "bot error", t);
+        } finally {
+            try { if (cpuLock != null && cpuLock.isHeld()) cpuLock.release(); } catch (Exception ignored) {}
+            try { if (screenLock != null && screenLock.isHeld()) screenLock.release(); } catch (Exception ignored) {}
+            running = false;
+            senseCache = null;
+        }
+    }
+
+    protected void status(String s) {
+        Log.i("JdAutoBot", mirrorPrefix + s);
+        Prefs.setStatusKey(ctx, statusKey, s);
+        if (mirrorKey != null && !mirrorKey.equals(statusKey)) {
+            Prefs.setStatusKey(ctx, mirrorKey, (mirrorPrefix != null ? mirrorPrefix : "") + s);
+        }
+    }
+
+    protected void checkStop() {
+        if (stopRequested) throw new StopException();
+    }
+
+    protected void sleep(double sec) {
+        sleepMs((long) (sec * 1000L));
+    }
+
+    protected void sleepMs(long ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end) {
+            checkStop();
+            long remain = end - System.currentTimeMillis();
+            try { Thread.sleep(Math.min(150, Math.max(20, remain))); }
+            catch (InterruptedException e) { throw new StopException(); }
+        }
+        invalidate();
+    }
+
+    // ==================== 基础动作 ====================
+
+    protected String pkg() {
+        try {
+            AccessibilityNodeInfo r = svc.rootNode();
+            if (r != null && r.getPackageName() != null) {
+                String rp = r.getPackageName().toString();
+                if (!rp.isEmpty()) return rp;
+            }
+        } catch (Exception ignored) {}
+        return svc.foregroundPackage != null ? svc.foregroundPackage : "";
+    }
+
+    protected void launchPkg(String pkgName) {
+        try {
+            Intent i = ctx.getPackageManager().getLaunchIntentForPackage(pkgName);
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                svc.startActivity(i);
+            }
+        } catch (Exception ignored) {}
+        invalidate();
+    }
+
+    protected void killPkg(String pkgName) {
+        try {
+            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) am.killBackgroundProcesses(pkgName);
+        } catch (Exception ignored) {}
+        invalidate();
+    }
+
+    protected void tapV(double vx, double vy) {
+        checkStop();
+        svc.tapReal((float) (vx * realW / VW), (float) (vy * realH / VH));
+        invalidate();
+    }
+
+    protected void tapItem(Item b) {
+        if (b != null) tapV(b.cx(), b.cy());
+    }
+
+    protected void tapItem(Item b, double waitSec) {
+        if (b != null) tapV(b.cx(), b.cy());
+        sleep(waitSec);
+    }
+
+    protected void tapPos(Pos p, double waitSec) {
+        if (p != null) tapV(p.x, p.y);
+        sleep(waitSec);
+    }
+
+    protected void swipeV(double vx1, double vy1, double vx2, double vy2, long durMs) {
+        checkStop();
+        svc.swipeReal((float) (vx1 * realW / VW), (float) (vy1 * realH / VH),
+                (float) (vx2 * realW / VW), (float) (vy2 * realH / VH), durMs);
+        invalidate();
+    }
+
+    /** 与原脚本 swipe(y1, y2, dur, wait) 一致：从 (640, y1) 滑到 (640, y2)。 */
+    protected void swipeVertical(int y1, int y2, long durMs, double waitSec) {
+        swipeV(VW / 2.0, y1, VW / 2.0, y2, durMs);
+        sleep(waitSec);
+    }
+
+    protected void back() {
+        checkStop();
+        svc.pressBack();
+        invalidate();
+    }
+
+    protected void back(double waitSec) {
+        back();
+        sleep(waitSec);
+    }
+
+    protected void home() {
+        checkStop();
+        svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
+        invalidate();
+    }
+
+    // ==================== 感知 ====================
+
+    protected void invalidate() {
+        senseCache = null;
+    }
+
+    protected Bitmap shotScaled() {
+        checkStop();
+        Bitmap raw = svc.takeScreenshotSync();
+        if (raw == null) return null;
+        realW = raw.getWidth();
+        realH = raw.getHeight();
+        Bitmap scaled = null;
+        try {
+            scaled = Bitmap.createScaledBitmap(raw, VW, VH, true);
+        } catch (Exception ignored) {
+        } finally {
+            raw.recycle();
+        }
+        return scaled;
+    }
+
+    /** 对当前屏幕做一次离线中文 OCR（坐标已换算到 1280x2772 虚拟画布）。 */
+    protected List<Item> ocr() {
+        List<Item> out = new ArrayList<>();
+        Bitmap bmp = shotScaled();
+        if (bmp == null) return out;
+        try {
+            List<OcrEngine.Line> lines = OcrEngine.ocr(bmp);
+            for (OcrEngine.Line l : lines) {
+                if (l.text == null || l.text.isEmpty()) continue;
+                out.add(new Item(l.text, "", l.x1, l.y1, l.x2, l.y2, true));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            bmp.recycle();
+        }
+        return out;
+    }
+
+    /** 对 1280x2772 截图的指定区域裁剪放大后 OCR，返回拼接文字（用于小字计数、横幅「已领取」判定）。 */
+    protected String ocrRegionText(int x1, int y1, int x2, int y2, float scale) {
+        Bitmap bmp = shotScaled();
+        if (bmp == null) return "";
+        Bitmap crop = null, big = null;
+        StringBuilder sb = new StringBuilder();
+        try {
+            int l = Math.max(0, Math.min(VW - 1, x1));
+            int t = Math.max(0, Math.min(VH - 1, y1));
+            int w = Math.min(VW - l, x2 - l);
+            int h = Math.min(VH - t, y2 - t);
+            if (w <= 0 || h <= 0) return "";
+            crop = Bitmap.createBitmap(bmp, l, t, w, h);
+            big = Bitmap.createScaledBitmap(crop, (int) (w * scale), (int) (h * scale), true);
+            List<OcrEngine.Line> lines = OcrEngine.ocr(big);
+            for (OcrEngine.Line line : lines) sb.append(line.text).append(" ");
+        } catch (Exception ignored) {
+        } finally {
+            if (big != null) big.recycle();
+            if (crop != null) crop.recycle();
+            bmp.recycle();
+        }
+        return sb.toString();
+    }
+
+    protected void walkNode(AccessibilityNodeInfo n, List<Item> out, int[] counter, int depth) {
+        if (n == null || counter[0] > 1500 || depth > 32) return;
+        counter[0]++;
+        try {
+            CharSequence tc = n.getText();
+            String t = tc != null ? tc.toString().trim() : "";
+            CharSequence dc = n.getContentDescription();
+            String d = dc != null ? dc.toString().trim() : "";
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() > 0 && r.height() > 0 && (!t.isEmpty() || !d.isEmpty())) {
+                int vx1 = (int) (r.left * VW / (double) realW);
+                int vy1 = (int) (r.top * VH / (double) realH);
+                int vx2 = (int) (r.right * VW / (double) realW);
+                int vy2 = (int) (r.bottom * VH / (double) realH);
+                out.add(new Item(t, d, vx1, vy1, vx2, vy2, false));
+            }
+            int cc = n.getChildCount();
+            for (int i = 0; i < cc && i < 80; i++) {
+                AccessibilityNodeInfo child = n.getChild(i);
+                if (child != null) walkNode(child, out, counter, depth + 1);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    protected List<Item> uiNodes() {
+        List<Item> out = new ArrayList<>();
+        try {
+            AccessibilityNodeInfo root = svc.rootNode();
+            if (root != null) walkNode(root, out, new int[1], 0);
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    /** UI 节点 + OCR 合并感知，动作前复用缓存（与 jd_bean_bot.py 的 sense() 一致）。 */
+    protected List<Item> sense() {
+        if (senseCache == null) {
+            List<Item> merged = new ArrayList<>(uiNodes());
+            merged.addAll(ocr());
+            senseCache = merged;
+        }
+        return senseCache;
+    }
+
+    // ==================== 通用查找小工具 ====================
+
+    protected static String joinText(List<Item> items, String sep) {
+        StringBuilder sb = new StringBuilder();
+        for (Item it : items) {
+            if (it.label == null || it.label.isEmpty() || !it.valid()) continue;
+            if (sb.length() > 0) sb.append(sep);
+            sb.append(it.label);
+        }
+        return sb.toString();
+    }
+
+    protected static String joinAll(List<Item> items) {
+        StringBuilder sb = new StringBuilder();
+        for (Item it : items) if (it.label != null) sb.append(it.label);
+        return sb.toString();
+    }
+
+    protected static boolean containsAny(String text, String... kws) {
+        if (text == null) return false;
+        for (String k : kws) if (text.contains(k)) return true;
+        return false;
+    }
+
+    protected static boolean containsAny(String text, List<String> kws) {
+        if (text == null) return false;
+        for (String k : kws) if (text.contains(k)) return true;
+        return false;
+    }
+}

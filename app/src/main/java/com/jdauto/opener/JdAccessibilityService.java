@@ -25,20 +25,191 @@ public class JdAccessibilityService extends AccessibilityService {
 
     private volatile ForestBot runningBot;
     private volatile TaobaoFarmBot runningTbBot;
+    private volatile BaseTaskBot activeSubBot;
     private volatile Thread botThread;
+    private volatile Thread jobThread;
+    private volatile boolean suiteStopRequested = false;
 
     public boolean isAnyBotRunning() {
         return (runningBot != null && runningBot.isRunning())
-                || (runningTbBot != null && runningTbBot.isRunning());
+                || (runningTbBot != null && runningTbBot.isRunning())
+                || (activeSubBot != null && activeSubBot.isRunning())
+                || (jobThread != null && jobThread.isAlive());
     }
 
     public void stopAnyBot() {
         synchronized (this) {
+            suiteStopRequested = true;
             if (runningBot != null) runningBot.requestStop();
             if (runningTbBot != null) runningTbBot.requestStop();
+            if (activeSubBot != null) activeSubBot.requestStop();
         }
         Prefs.setForestStatus(this, "已收到停止指令，正在收尾退出…");
         Prefs.setTbStatus(this, "已收到停止指令，正在收尾退出…");
+        Prefs.setStatusKey(this, Prefs.KEY_JD_STATUS, "已收到停止指令，正在收尾退出…");
+        Prefs.setStatusKey(this, Prefs.KEY_ALI_STATUS, "已收到停止指令，正在收尾退出…");
+        Prefs.setStatusKey(this, Prefs.KEY_SUITE_STATUS, "已收到停止指令，正在收尾退出…");
+    }
+
+    private android.os.PowerManager.WakeLock suiteCpuLock, suiteScrLock;
+
+    private void suiteStatus(String s) {
+        Prefs.setStatusKey(this, Prefs.KEY_SUITE_STATUS, s);
+    }
+
+    public synchronized void startJob(final String job) {
+        if (isAnyBotRunning()) {
+            AppOpener.toast(this, "已有自动任务在运行，请先点停止或稍候");
+            return;
+        }
+        if (android.os.Build.VERSION.SDK_INT < 30) {
+            AppOpener.toast(this, "任务识图功能需要安卓 11 及以上系统");
+            Prefs.setStatusKey(this, Prefs.KEY_SUITE_STATUS, "当前系统低于安卓 11，无法运行识图任务");
+            return;
+        }
+        Prefs.clearNav(this);
+        suiteStopRequested = false;
+        jobThread = new Thread(() -> runJobLoop(job), "jdauto-job-" + job);
+        jobThread.start();
+    }
+
+    private int runSubChild(BaseTaskBot b, boolean mirror, String prefix) {
+        if (suiteStopRequested) { b.requestStop(); return 130; }
+        b.setMirror(mirror ? Prefs.KEY_SUITE_STATUS : null, mirror ? prefix : "");
+        activeSubBot = b;
+        try {
+            b.run();
+        } catch (Throwable t) {
+            android.util.Log.e("JdAutoBot", "sub bot error", t);
+        } finally {
+            activeSubBot = null;
+        }
+        return b.lastExitCode;
+    }
+
+    private void runForestChild() {
+        ForestBot fb = new ForestBot(this);
+        runningBot = fb;
+        try { fb.run(); } catch (Throwable ignored) {} finally { runningBot = null; }
+    }
+
+    private void runTbChild() {
+        TaobaoFarmBot tb = new TaobaoFarmBot(this);
+        runningTbBot = tb;
+        try { tb.run(); } catch (Throwable ignored) {} finally { runningTbBot = null; }
+    }
+
+    private void runJdChainInternal(boolean mirrorSuite) {
+        // 与桌面菜单 [3] 一致：京豆任务返回 2（安全验证）时跳过后面的秒杀和种豆
+        suiteStatus("【京东任务 1/3】开始京豆全部任务…");
+        int rc1 = runSubChild(new JdBeanBot(this, 30), mirrorSuite, "【京东·京豆】");
+        if (suiteStopRequested) return;
+        if (rc1 == 2) {
+            String msg = "京东遇到安全验证（需手动完成滑块/轨迹验证），按菜单规则跳过秒杀和种豆得豆";
+            suiteStatus(msg);
+            Prefs.setStatusKey(this, Prefs.KEY_JD_STATUS, msg);
+            return;
+        }
+        suiteStatus("【京东任务 2/3】开始秒杀 - 赚更多京豆…");
+        runSubChild(new JdMiaoshaBot(this, 15), mirrorSuite, "【京东·秒杀】");
+        if (suiteStopRequested) return;
+        suiteStatus("【京东任务 3/3】开始种豆得豆「逛一逛」…");
+        runSubChild(new ZddGuangguangBot(this), mirrorSuite, "【京东·种豆】");
+        if (!mirrorSuite) {
+            Prefs.setStatusKey(this, Prefs.KEY_JD_STATUS,
+                    (suiteStopRequested ? "京东任务链已手动停止" : "京东任务链（京豆→秒杀→种豆得豆）执行完毕"));
+        }
+    }
+
+    private void runAliChainInternal(boolean mirrorSuite) {
+        suiteStatus("【支付宝任务 1/2】开始蚂蚁庄园装扮抽抽乐…");
+        runSubChild(new AlipayManorDrawBot(this), mirrorSuite, "【支付宝·庄园】");
+        if (suiteStopRequested) return;
+        suiteStatus("【支付宝任务 2/2】开始支付宝芭芭农场…");
+        runSubChild(new AlipayFarmBot(this), mirrorSuite, "【支付宝·农场】");
+        if (!mirrorSuite) {
+            Prefs.setStatusKey(this, Prefs.KEY_ALI_STATUS,
+                    suiteStopRequested ? "支付宝任务链已手动停止" : "支付宝任务链（庄园抽抽乐→芭芭农场）执行完毕");
+        }
+    }
+
+    private void runJobLoop(String job) {
+        android.os.PowerManager pm = (android.os.PowerManager) getSystemService(android.content.Context.POWER_SERVICE);
+        try {
+            if (pm != null) {
+                try {
+                    suiteCpuLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "jdauto:suiteCpu");
+                    suiteCpuLock.acquire(90 * 60 * 1000L);
+                    suiteScrLock = pm.newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK | android.os.PowerManager.ON_AFTER_RELEASE, "jdauto:suiteScr");
+                    suiteScrLock.acquire(85 * 60 * 1000L);
+                } catch (Exception ignored) {}
+            }
+
+            if ("forest".equals(job)) { runForestChild(); return; }
+            if ("taobao".equals(job)) { runTbChild(); return; }
+            if ("jd_bean".equals(job)) { runSubChild(new JdBeanBot(this, 30), false, ""); return; }
+            if ("jd_ms".equals(job)) { runSubChild(new JdMiaoshaBot(this, 15), false, ""); return; }
+            if ("zdd".equals(job)) { runSubChild(new ZddGuangguangBot(this), false, ""); return; }
+            if ("manor".equals(job)) { runSubChild(new AlipayManorDrawBot(this), false, ""); return; }
+            if ("alifarm".equals(job)) { runSubChild(new AlipayFarmBot(this), false, ""); return; }
+            if ("jdchain".equals(job)) { runJdChainInternal(false); return; }
+            if ("alichain".equals(job)) { runAliChainInternal(false); return; }
+
+            if ("all".equals(job)) {
+                // 菜单 [5]：1 森林 → 2 淘宝芭芭农场 → 3 京东三段 → 4 支付宝两段
+                suiteStatus("【全套 1/4】蚂蚁森林：收能量 + 领奖励…");
+                Prefs.setForestStatus(this, "一键全跑中：开始第 1 步蚂蚁森林");
+                try { runForestChild(); } catch (Throwable t) { Prefs.setForestStatus(this, "森林异常结束，继续后续模块"); }
+
+                if (!suiteStopRequested) {
+                    sleepQuiet(3000);
+                    Prefs.clearNav(this);
+                    suiteStatus("【全套 2/4】淘宝芭芭农场：完整任务链…");
+                    Prefs.setTbStatus(this, "一键全跑中：开始第 2 步淘宝芭芭农场");
+                    try { runTbChild(); } catch (Throwable t) { Prefs.setTbStatus(this, "淘宝农场异常结束，继续后续模块"); }
+                }
+
+                if (!suiteStopRequested) {
+                    sleepQuiet(3000);
+                    Prefs.clearNav(this);
+                    suiteStatus("【全套 3/4】京东：京豆 + 秒杀赚京豆 + 种豆得豆…");
+                    try { runJdChainInternal(true); } catch (Throwable t) {
+                        Prefs.setStatusKey(this, Prefs.KEY_JD_STATUS, "京东任务链异常结束：" + t.getMessage());
+                    }
+                }
+
+                if (!suiteStopRequested) {
+                    sleepQuiet(3000);
+                    Prefs.clearNav(this);
+                    suiteStatus("【全套 4/4】支付宝：庄园抽抽乐 + 支付宝芭芭农场…");
+                    try { runAliChainInternal(true); } catch (Throwable t) {
+                        Prefs.setStatusKey(this, Prefs.KEY_ALI_STATUS, "支付宝任务链异常结束：" + t.getMessage());
+                    }
+                }
+
+                suiteStatus(suiteStopRequested ? "一键全跑已手动停止（剩余模块不再执行）"
+                        : "一键全跑全部结束：森林、淘宝农场、京东任务链、支付宝庄园与农场均已依次执行");
+                Prefs.setStatusKey(this, Prefs.KEY_JD_STATUS, "全套流程结束（详情见上方一键全跑状态与各段末尾状态）");
+                Prefs.setStatusKey(this, Prefs.KEY_ALI_STATUS, "全套流程结束（详情见上方一键全跑状态）");
+            }
+        } catch (Throwable t) {
+            android.util.Log.e("JdAutoBot", "job loop error", t);
+            suiteStatus("任务异常结束：" + t.getMessage());
+        } finally {
+            try { if (suiteCpuLock != null && suiteCpuLock.isHeld()) suiteCpuLock.release(); } catch (Exception ignored) {}
+            try { if (suiteScrLock != null && suiteScrLock.isHeld()) suiteScrLock.release(); } catch (Exception ignored) {}
+            runningBot = null;
+            runningTbBot = null;
+            activeSubBot = null;
+            jobThread = null;
+        }
+    }
+
+    private void sleepQuiet(long ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end && !suiteStopRequested) {
+            try { Thread.sleep(200); } catch (InterruptedException e) { break; }
+        }
     }
 
     public synchronized void startTaobaoBot() {
@@ -204,74 +375,12 @@ public class JdAccessibilityService extends AccessibilityService {
         super.onDestroy();
     }
 
-    @Override
+        @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event == null) return;
+        // 只维护当前前台包名供任务脚本判断切回 App，不再自动点「我的/京豆」
         if (event.getPackageName() != null && event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             foregroundPackage = event.getPackageName().toString();
-        }
-        String targetPkg = Prefs.getPackageName(this);
-        CharSequence pkgCs = event.getPackageName();
-        String eventPkg = pkgCs != null ? pkgCs.toString() : "";
-        if (!targetPkg.equals(eventPkg)) return;
-
-        long now = System.currentTimeMillis();
-        long deadline = Prefs.getNavDeadline(this);
-        if (deadline <= 0 || now > deadline) {
-            if (deadline != 0) Prefs.clearNav(this);
-            return;
-        }
-
-        // 两次动作之间至少间隔 1.6 秒，等页面跳转动画完成
-        if (now - Prefs.getNavClickAt(this) < 1600L) return;
-
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) return;
-
-        int phase = Prefs.getNavPhase(this);
-        int screenH = getResources().getDisplayMetrics().heightPixels;
-
-        if (phase == 0) {
-            // 先尝试跳过开屏广告
-            AccessibilityNodeInfo skip = findBestSkipNode(root);
-            if (skip != null && clickNode(this, skip)) {
-                Prefs.setNavClickAt(this, System.currentTimeMillis());
-                return;
-            }
-
-            AccessibilityNodeInfo mine = findMineNode(root, screenH);
-            if (mine != null && clickNode(this, mine)) {
-                Prefs.setNavClickAt(this, System.currentTimeMillis());
-                Prefs.setNavPhase(this, 1);
-                return;
-            }
-
-            // 兜底：连续找不到底部「我的」按钮时，按屏幕右下角比例坐标点（最多 3 次）
-            long elapsed = (90_000L - (deadline - now));
-            if (elapsed > 5000L && Prefs.getNavFallbacks(this) < 3) {
-                Prefs.incNavFallbacks(this);
-                tapAtRatio(0.90f, 0.94f);
-                Prefs.setNavClickAt(this, System.currentTimeMillis());
-                // 点完「我的」后不管有没有成功进入，下一次轮询都会尝试找京豆
-                Prefs.setNavPhase(this, 1);
-            }
-        } else if (phase == 1) {
-            AccessibilityNodeInfo bean = findBeanNode(root);
-            if (bean != null && clickNode(this, bean)) {
-                finishNav("已自动进入我的京豆");
-            } else {
-                // 可能是刚才「我的」没点成功，退回阶段 0 再找一次底部「我的」（最多回退逻辑由 90 秒截止保护）
-                if (deadline - now > 15_000L && Prefs.getNavFallbacks(this) < 4) {
-                    AccessibilityNodeInfo mine = findMineNode(root, screenH);
-                    if (mine != null) {
-                        Prefs.incNavFallbacks(this);
-                        if (clickNode(this, mine)) {
-                            Prefs.setNavClickAt(this, System.currentTimeMillis());
-                            return;
-                        }
-                    }
-                }
-            }
         }
     }
 

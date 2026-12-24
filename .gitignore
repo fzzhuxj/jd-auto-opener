@@ -13,3 +13,7 @@ app/release/
 *.ap_
 *.aab
 .workbuddy-ai/
+
+preview/
+test-build/
+tools/

@@ -1,0 +1,410 @@
+package com.jdauto.opener;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/** 移植 jd_bean_bot.py：京东「我的→京豆→全部任务」去浏览/去完成/去刮卡/领取 + 刮开刮卡。 */
+public class JdBeanBot extends BaseTaskBot {
+    public static final String JD_PKG = "com.jingdong.app.mall";
+    private static final Pattern P_LEAD_BEAN = Pattern.compile("领\\d+京豆");
+
+    private final int maxRounds;
+    private final List<String> skipKeywords = new ArrayList<>();
+    private final Map<String, Integer> stats = new LinkedHashMap<>();
+    private final String[] POPUP_KWS = {"如已使用请忽略", "我知道了", "开心收下", "领取成功", "知道了"};
+
+    private static class SecurityCheckException extends RuntimeException {}
+
+    private static class Pending {
+        int prio;
+        String act, name;
+        double x, y;
+        Pending(int p, String a, String n, double x, double y) { prio = p; act = a; name = n; this.x = x; this.y = y; }
+    }
+
+    public JdBeanBot(JdAccessibilityService svc, int maxRounds) {
+        super(svc, Prefs.KEY_JD_STATUS);
+        this.maxRounds = maxRounds;
+        Collections.addAll(skipKeywords, "添加桌面小组件", "添加小组件",
+                "挪车竞技场", "消消大玩家", "玩一玩", "通过1关", "通过一关");
+        stats.put("browse", 0); stats.put("complete", 0); stats.put("scratch_card", 0);
+        stats.put("scratched", 0); stats.put("skipped", 0);
+    }
+
+    private String statSummary() {
+        return "浏览" + stats.get("browse") + " 去完成" + stats.get("complete")
+                + " 刮卡任务" + stats.get("scratch_card") + " 已刮开" + stats.get("scratched");
+    }
+
+    private void bump(String k) { stats.put(k, stats.get(k) + 1); }
+
+    private boolean isSecurityCheck(List<Item> nodes) {
+        String s = joinText(nodes, " | ");
+        String fg = pkg();
+        return s.contains("京东验证") || s.contains("快速验证") || s.contains("请按照图中轨迹")
+                || s.contains("请点击下方按钮完成安全验证")
+                || fg.contains("JDRiskHandle") || fg.contains("RiskVerify");
+    }
+
+    private void checkSecurity() {
+        if (isSecurityCheck(sense())) throw new SecurityCheckException();
+    }
+
+    private boolean isBeanPage() {
+        String all = joinAll(sense());
+        return (all.contains("查看明细") && (all.contains("刮卡") || all.contains("京豆")))
+                || all.contains("做任务解锁刮卡");
+    }
+
+    private boolean isGamePage() {
+        List<Item> nodes = sense();
+        String all = joinAll(nodes);
+        if (all.contains("开始游戏") || all.contains("每日道具") || all.contains("速度升级")) return true;
+        for (Item it : nodes) {
+            if ((it.label.contains("关闭") || it.desc.contains("关闭")) && it.x1 > VW * 0.85 && it.y1 < 400) return true;
+        }
+        return false;
+    }
+
+    private Pos findItem(List<Item> nodes, String kw, boolean exact) {
+        for (Item it : nodes) {
+            if (!it.valid()) continue;
+            boolean hit = exact ? it.label.trim().equals(kw) : it.hit(kw);
+            if (hit) return new Pos(it.cx(), it.cy());
+        }
+        return null;
+    }
+
+    private void closePopups() {
+        for (int i = 0; i < 4; i++) {
+            checkStop();
+            List<Item> nodes = sense();
+            boolean acted = false;
+            for (String kw : POPUP_KWS) {
+                Pos pos = findItem(nodes, kw, false);
+                if (pos != null) {
+                    tapV(pos.x, pos.y);
+                    sleep(0.8);
+                    acted = true;
+                    break;
+                }
+            }
+            if (!acted) break;
+        }
+    }
+
+    private boolean ensureJd() {
+        if (!pkg().contains(JD_PKG)) {
+            status("正在拉起京东…");
+            launchPkg(JD_PKG);
+            sleep(3);
+        }
+        return pkg().contains(JD_PKG);
+    }
+
+    private boolean navigateToBean() {
+        List<Item> nodes = sense();
+        Pos me = null;
+        for (Item it : nodes) {
+            if (it.label.trim().equals("我的") && it.y1 > VH * 0.85 && it.valid()) {
+                me = new Pos(it.cx(), it.cy());
+                break;
+            }
+        }
+        if (me == null) {
+            for (Item it : nodes) {
+                if ((it.label.contains("我的") || it.label.contains("个人中心")) && it.y1 > VH * 0.85 && it.valid()) {
+                    me = new Pos(it.cx(), it.cy());
+                    break;
+                }
+            }
+        }
+        if (me != null) {
+            tapV(me.x, me.y);
+            sleep(2.0);
+        }
+        nodes = sense();
+        List<Pos> cands = new ArrayList<>();
+        for (Item it : nodes) {
+            if (it.label.contains("京豆") && it.y1 > VH * 0.1 && it.y1 < VH * 0.45 && it.valid()) {
+                cands.add(new Pos(it.cx(), it.cy()));
+            }
+        }
+        for (Pos p : cands) {
+            tapV(p.x, p.y);
+            sleep(2.0);
+            if (isBeanPage()) return true;
+        }
+        return isBeanPage();
+    }
+
+    private boolean backToBean(int maxSteps) {
+        checkSecurity();
+        if (isBeanPage()) { closePopups(); return true; }
+        for (int step = 0; step < maxSteps; step++) {
+            checkStop();
+            checkSecurity();
+            if (isGamePage()) {
+                Pos pos = null;
+                for (Item it : uiNodes()) {
+                    if ((it.label.contains("关闭") || it.desc.contains("关闭")) && it.x1 > VW * 0.85 && it.y1 < 400) {
+                        pos = new Pos(it.cx(), it.cy());
+                        break;
+                    }
+                }
+                if (pos != null) tapV(pos.x, pos.y);
+                else tapV(VW * 0.926, VH * 0.084);
+                sleep(2.0);
+                continue;
+            }
+            if (isBeanPage()) { closePopups(); return true; }
+            List<Item> nodes = sense();
+            boolean hasMineBottom = false;
+            for (Item it : nodes) {
+                if (it.label.contains("我的") && it.y1 > VH * 0.85) { hasMineBottom = true; break; }
+            }
+            if (hasMineBottom) {
+                if (navigateToBean()) { closePopups(); return true; }
+            }
+            back();
+            sleep(1.0);
+        }
+        status("多次未回到京豆页，重启京东重新进入…");
+        killPkg(JD_PKG);
+        home();
+        sleep(1.0);
+        ensureJd();
+        sleep(1.5);
+        navigateToBean();
+        closePopups();
+        return isBeanPage();
+    }
+
+    private String rowLabel(List<Item> nodes, Item b) {
+        double cy = b.cy();
+        StringBuilder sb = new StringBuilder();
+        for (Item nb : nodes) {
+            if (nb.label.isEmpty() || !nb.valid()) continue;
+            if (nb.x2 > Math.min(b.x1 - 10, 980)) continue;
+            if (Math.abs(nb.cy() - cy) <= 75) {
+                if (sb.length() > 0) sb.append(" ");
+                sb.append(nb.label);
+            }
+        }
+        return sb.toString();
+    }
+
+    private List<Pending> getPending(List<Item> nodes) {
+        LinkedHashMap<String, Integer> prio = new LinkedHashMap<>();
+        prio.put("去浏览", 0); prio.put("点2个商品", 0); prio.put("逛一逛", 0);
+        prio.put("去完成", 1); prio.put("去刮卡", 2);
+        prio.put("立即领取", 3); prio.put("去领取", 3); prio.put("领取", 3); prio.put("签到", 3);
+
+        List<Pending> result = new ArrayList<>();
+        for (Item it : nodes) {
+            if (!it.valid()) continue;
+            String t = it.label;
+            if (t.length() > 12) continue;
+            double cx = it.cx(), cy = it.cy();
+            if (cx < VW * 0.72) continue;
+            String act = null;
+            for (Map.Entry<String, Integer> e : prio.entrySet()) {
+                if (t.contains(e.getKey())) { act = e.getKey(); break; }
+            }
+            if (act == null && P_LEAD_BEAN.matcher(t).find()) act = "领取";
+            if (act == null) continue;
+            String name = rowLabel(nodes, it);
+            boolean skip = false;
+            for (String kw : skipKeywords) if (name.contains(kw)) { skip = true; break; }
+            if (skip) continue;
+            result.add(new Pending(prio.get(act), act, name.isEmpty() ? t : name, cx, cy));
+        }
+        Collections.sort(result, (a, b) -> Integer.compare(a.prio, b.prio));
+        return result;
+    }
+
+    private List<Pending> collectPending() {
+        Map<String, Pending> seen = new LinkedHashMap<>();
+        int empty = 0;
+        for (int i = 0; i < 6; i++) {
+            int before = seen.size();
+            for (Pending p : getPending(sense())) {
+                String key = p.act + "|" + ((int) (p.y / 60));
+                if (!seen.containsKey(key)) seen.put(key, p);
+            }
+            empty = seen.size() == before ? empty + 1 : 0;
+            if (empty >= 2 || seen.size() >= 8) break;
+            swipeV(VW * 0.5, VH * 0.87, VW * 0.5, VH * 0.50, 450);
+            sleep(0.7);
+        }
+        List<Pending> out = new ArrayList<>(seen.values());
+        Collections.sort(out, (a, b) -> a.prio != b.prio ? Integer.compare(a.prio, b.prio) : Double.compare(a.y, b.y));
+        return out;
+    }
+
+    private boolean openPanel() {
+        closePopups();
+        for (int i = 0; i < 6; i++) {
+            checkStop();
+            List<Item> nodes = sense();
+            if (!getPending(nodes).isEmpty()) return true;
+            boolean panelOpen = false;
+            for (Item it : nodes) if (it.hit("做任务解锁京豆刮卡")) { panelOpen = true; break; }
+            if (panelOpen) return true;
+            Pos pos = findItem(nodes, "全部任务", true);
+            if (pos == null) pos = findItem(nodes, "全部任务", false);
+            if (pos != null) {
+                tapV(pos.x, pos.y);
+                sleep(1.6);
+                if (!getPending(sense()).isEmpty()) return true;
+            } else {
+                closePopups();
+                if (i % 2 == 0) swipeV(VW * 0.5, VH * 0.55, VW * 0.5, VH * 0.85, 350);
+                else swipeV(VW * 0.5, VH * 0.85, VW * 0.5, VH * 0.55, 350);
+                sleep(0.9);
+            }
+        }
+        return !getPending(sense()).isEmpty();
+    }
+
+    private void doPointGoods() {
+        sleep(3);
+        List<Item> nodes = sense();
+        for (String kw : new String[]{"美妆", "服饰"}) {
+            Pos pos = findItem(nodes, kw, false);
+            if (pos != null && pos.y < VH * 0.25) { tapV(pos.x, pos.y); sleep(2.0); break; }
+        }
+        for (int i = 0; i < 2; i++) {
+            tapV(VW * (0.23 + i * 0.52), VH * 0.29);
+            sleep(4.0);
+            back();
+            sleep(1.5);
+        }
+    }
+
+    private void doVisitGame() {
+        sleep(2.5);
+        List<Item> nodes = sense();
+        String s = joinText(nodes, " ");
+        if (s.contains("路径") && s.contains("互动游戏")) {
+            Pos pos = null;
+            for (Item it : nodes) {
+                if (it.label.trim().equals("去完成") && it.cy() > VH * 0.55 && it.valid()) {
+                    pos = new Pos(it.cx(), it.cy());
+                    break;
+                }
+            }
+            if (pos != null) tapV(pos.x, pos.y); else tapV(VW * 0.5, VH * 0.642);
+            sleep(3.0);
+            nodes = sense();
+            pos = null;
+            for (Item it : nodes) {
+                if (it.label.trim().equals("互动游戏") && it.valid()) {
+                    double cx = it.cx(), cy = it.cy();
+                    if (cx > VW * 0.6 && cy > VH * 0.40 && cy < VH * 0.58) { pos = new Pos(cx, cy); break; }
+                }
+            }
+            if (pos != null) tapV(pos.x, pos.y); else tapV(VW * 0.78, VH * 0.467);
+            sleep(10.0);
+        } else {
+            sleep(7.0);
+        }
+    }
+
+    private int scratchAll() {
+        int count = 0;
+        for (int i = 0; i < 30; i++) {
+            checkStop();
+            Pos pos = findItem(sense(), "立即刮卡", false);
+            if (pos == null) break;
+            tapV(VW * 0.5, VH * 0.339);
+            sleep(1.5);
+            swipeV(VW * 0.17, VH * 0.487, VW * 0.82, VH * 0.487, 400);
+            sleep(1.2);
+            tapV(VW * 0.5, VH * 0.83);
+            sleep(0.8);
+            count++;
+        }
+        if (count > 0) stats.put("scratched", stats.get("scratched") + count);
+        return count;
+    }
+
+    @Override
+    protected int runCode() {
+        statusKey = Prefs.KEY_JD_STATUS;
+        try {
+            if (!ensureJd()) { status("【京豆任务】无法启动京东"); return 1; }
+            if (!backToBean(9)) { status("【京豆任务】无法进入京豆页"); return 1; }
+            status("【京豆任务】已进入京豆页，开始循环（跳过小游戏/桌面小组件）");
+
+            String lastKey = null;
+            int repeat = 0;
+            for (int rnd = 0; rnd < maxRounds; rnd++) {
+                checkStop();
+                checkSecurity();
+
+                int n = scratchAll();
+                if (n > 0) status("【京豆】" + rnd + " 轮：刮开 " + n + " 张刮卡");
+
+                if (!backToBean(9)) { status("【京豆】无法回到京豆页，结束本轮模块"); break; }
+                if (!openPanel()) { status("【京豆】无法打开全部任务面板，结束本模块"); break; }
+
+                List<Pending> pending = collectPending();
+                if (pending.isEmpty()) {
+                    if (backToBean(9) && scratchAll() > 0) continue;
+                    status("【京豆】无待办按钮，全部完成（" + statSummary() + "）");
+                    break;
+                }
+
+                Pending p = pending.get(0);
+                String key = p.act + "@" + ((int) (p.y / 50));
+                repeat = key.equals(lastKey) ? repeat + 1 : 0;
+                lastKey = key;
+                if (repeat >= 2) {
+                    String kw = p.name.substring(0, Math.min(24, p.name.length())).trim();
+                    if (!kw.isEmpty() && !skipKeywords.contains(kw)) skipKeywords.add(kw);
+                    bump("skipped");
+                    status("【京豆】跳过连续无进展任务：" + p.name.substring(0, Math.min(20, p.name.length())));
+                    continue;
+                }
+                status("【京豆】第 " + (rnd + 1) + " 轮 [" + p.act + "] "
+                        + p.name.substring(0, Math.min(20, p.name.length())) + "，剩余候选 " + pending.size());
+                tapV(p.x, p.y);
+
+                if ("去刮卡".equals(p.act)) {
+                    bump("scratch_card");
+                    sleep(1.5);
+                    backToBean(9);
+                    scratchAll();
+                } else if ("去浏览".equals(p.act) || "点2个商品".equals(p.act) || "逛一逛".equals(p.act)) {
+                    bump("browse");
+                    if ("点2个商品".equals(p.act)) doPointGoods();
+                    else sleep(8);
+                    backToBean(9);
+                } else if ("立即领取".equals(p.act) || "去领取".equals(p.act) || "领取".equals(p.act) || "签到".equals(p.act)) {
+                    bump("complete");
+                    sleep(2.5);
+                    backToBean(9);
+                } else if ("去完成".equals(p.act) && p.name.contains("访问互动游戏")) {
+                    bump("complete");
+                    doVisitGame();
+                    backToBean(9);
+                    scratchAll();
+                } else {
+                    bump("complete");
+                    sleep(8);
+                    backToBean(9);
+                }
+            }
+            status("【京豆任务】模块结束（" + statSummary() + "）");
+            return 0;
+        } catch (SecurityCheckException se) {
+            status("【京豆任务】遇到京东安全验证（需手动完成轨迹/滑块验证后重跑），已按规则跳过秒杀和种豆");
+            return 2;
+        }
+    }
+}

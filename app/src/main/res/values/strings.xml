@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">自动开京东</string>
-    <string name="accessibility_label">自动开京东（自动点我的京豆）</string>
-    <string name="accessibility_desc">仅在打开京东后的90秒内，自动帮你点击「我的」和「京豆」。不读取、不收集、不上传任何个人信息。</string>
+    <string name="app_name">日常任务助手</string>
+    <string name="accessibility_label">日常任务助手（任务自动点击）</string>
+    <string name="accessibility_desc">用于手机独立执行蚂蚁森林、淘宝农场、京东任务、支付宝庄园与农场等日常浏览/领取任务。仅在点击运行后工作，不收集任何个人信息。</string>
 </resources>

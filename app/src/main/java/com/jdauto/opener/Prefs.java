@@ -259,4 +259,73 @@ public class Prefs {
     public static String getTbStatus(Context c) {
         return sp(c).getString(KEY_TB_STATUS, "还没运行过淘宝芭芭农场任务");
     }
+
+    // ==================== 通用时间点 / 开关 / 状态（新模块复用） ====================
+
+    public static List<String> getStrList(Context c, String key) {
+        String raw = sp(c).getString(key, "");
+        TreeSet<String> set = new TreeSet<>();
+        if (raw != null && !raw.isEmpty()) {
+            for (String item : raw.split(",")) {
+                String t = item.trim();
+                if (t.matches("\\d{2}:\\d{2}")) set.add(t);
+            }
+        }
+        return new ArrayList<>(set);
+    }
+
+    public static void setStrList(Context c, String key, List<String> times) {
+        TreeSet<String> set = new TreeSet<>(times);
+        StringBuilder sb = new StringBuilder();
+        for (String t : set) {
+            if (sb.length() > 0) sb.append(",");
+            sb.append(t);
+        }
+        sp(c).edit().putString(key, sb.toString()).apply();
+    }
+
+    public static void addStrTime(Context c, String key, int hour, int minute) {
+        List<String> list = getStrList(c, key);
+        String t = String.format(java.util.Locale.US, "%02d:%02d", hour, minute);
+        if (!list.contains(t)) {
+            list.add(t);
+            Collections.sort(list);
+            setStrList(c, key, list);
+        }
+    }
+
+    public static void removeStrTime(Context c, String key, String time) {
+        List<String> list = getStrList(c, key);
+        list.remove(time);
+        setStrList(c, key, list);
+    }
+
+    public static boolean getBool(Context c, String key, boolean def) {
+        return sp(c).getBoolean(key, def);
+    }
+
+    public static void setBool(Context c, String key, boolean v) {
+        sp(c).edit().putBoolean(key, v).apply();
+    }
+
+    public static void setStatusKey(Context c, String key, String s) {
+        String ts = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date());
+        sp(c).edit().putString(key, ts + "  " + s).apply();
+    }
+
+    public static String getStatusKey(Context c, String key, String def) {
+        return sp(c).getString(key, def);
+    }
+
+    public static final String KEY_JD_CHAIN_ENABLED = "jdchain_enabled";
+    public static final String KEY_JD_CHAIN_TIMES = "jdchain_times";
+    public static final String KEY_JD_STATUS = "jd_status";
+
+    public static final String KEY_ALI_CHAIN_ENABLED = "alichain_enabled";
+    public static final String KEY_ALI_CHAIN_TIMES = "alichain_times";
+    public static final String KEY_ALI_STATUS = "ali_status";
+
+    public static final String KEY_ALL_ENABLED = "all_enabled";
+    public static final String KEY_ALL_TIMES = "all_times";
+    public static final String KEY_SUITE_STATUS = "suite_status";
 }
