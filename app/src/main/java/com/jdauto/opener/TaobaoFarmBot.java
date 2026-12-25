@@ -30,7 +30,7 @@ public class TaobaoFarmBot {
     private static final int VW = 1280, VH = 2772;
 
     private static final String[] BROWSE_KW = {"浏览", "玩30秒得", "先浏览赚", "先浏览拿", "逛逛得", "逛15秒得", "可赚", "得肥料", "领肥料", "玩一玩"};
-    private static final String[] SKIP_KW = {"头条", "微博", "大众点评", "闲鱼", "美团", "特价版", "飞猪", "快手", "中国移动", "邀请", "助力", "农场百科", "答题", "买限时", "消消乐", "趣头条", "点淘"};
+    private static final String[] SKIP_KW = {"头条", "微博", "大众点评", "闲鱼", "美团", "特价版", "飞猪", "快手", "中国移动", "邀请", "助力", "农场百科", "答题", "买限时", "消消乐", "连连消", "连達消", "连消", "趣头条", "点淘"};
     private static final String[] INSTANT_KW = {"先浏览赚", "先浏览拿"};
     private static final String[] INSTANT_MARKERS = {"肥料已到账", "奖励已到账", "奖励消失"};
     private static final String[] DWELL_KW = {"淘工厂", "淘金币"};
@@ -49,8 +49,9 @@ public class TaobaoFarmBot {
     private static final String[] LOST_MARKERS = {"宝贝讲解", "单品购买", "组合套装", "加入购物车", "立即购买"};
     private static final String[] SEARCH_MARKERS = {"历史搜索", "搜索有福利", "搜索后浏览立得奖励"};
     private static final String[] END_SIGNALS = {"任务完成", "浏览完成", "奖励已领取"};
-    private static final String[] HOME_MARKERS = {"我的淘宝", "购物车", "视频"};
-    private static final String[] INTERSTITIAL_MARKERS = {"明日7点后记得来领", "继续施肥"};
+    // 商品详情页顶栏也有「购物车」「视频」，不能当淘宝首页判据，否则会误跳过逐级返回
+    private static final String[] HOME_MARKERS = {"我的淘宝"};
+    private static final String[] INTERSTITIAL_MARKERS = {"明日7点后记得来领", "明日7点后领肥料", "继续施肥"};
     private static final String[] LEAVE_MARKERS = {"正在离开手机淘宝", "离开手机淘宝", "打开菜鸟", "打开支付宝"};
     private static final String[] LEAVE_BTNS = {"确认", "确定"};
     private static final String[] IGNORE_CARD_TEXTS = {"返回", "关闭", "取消", "购物车", "我的淘宝", "首页", "视频", "消息"};
@@ -120,7 +121,7 @@ public class TaobaoFarmBot {
     public void requestStop() { stopRequested = true; }
 
     private void checkStop() {
-        if (stopRequested) throw new StopException();
+        if (stopRequested || JdAccessibilityService.globalStopFlag) throw new StopException();
     }
 
     private void sleep(double sec) {
@@ -137,26 +138,30 @@ public class TaobaoFarmBot {
         }
     }
 
-    private void status(String s) { Prefs.setTbStatus(ctx, s); }
+    private void status(String s) {
+        android.util.Log.i("JdAutoBot", "[淘宝农场] " + s);
+        Prefs.setTbStatus(ctx, s);
+    }
 
     // ==================== 基础动作 ====================
 
     private String pkg() {
-        String p = svc.foregroundPackage;
-        if (p == null || p.isEmpty()) {
-            try {
-                AccessibilityNodeInfo r = svc.rootNode();
-                if (r != null && r.getPackageName() != null) p = r.getPackageName().toString();
-            } catch (Exception ignored) {}
+        // 优先实时读取当前窗口根节点包名，避免 foregroundPackage 缓存过期误判
+        String p = null;
+        try {
+            AccessibilityNodeInfo r = svc.rootNode();
+            if (r != null && r.getPackageName() != null) p = r.getPackageName().toString();
+        } catch (Exception ignored) {}
+        if (p != null && p.toLowerCase().contains("systemui")) {
+            String fg = svc.foregroundPackage;
+            if (fg != null && !fg.isEmpty() && !fg.toLowerCase().contains("systemui")) return fg;
         }
+        if (p == null || p.isEmpty()) p = svc.foregroundPackage;
         return p == null ? "" : p;
     }
 
     private void startApp() {
-        try {
-            Intent i = ctx.getPackageManager().getLaunchIntentForPackage(TB_PKG);
-            if (i != null) { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); svc.startActivity(i); }
-        } catch (Exception ignored) {}
+        AppOpener.launchPkgViaProxy(ctx, TB_PKG);
     }
 
     private void restartApp() {
@@ -248,7 +253,9 @@ public class TaobaoFarmBot {
         if (raw == null) return null;
         realW = raw.getWidth();
         realH = raw.getHeight();
-        Bitmap scaled = Bitmap.createScaledBitmap(raw, VW, VH, true);
+        Bitmap scaled = (raw.getWidth() == VW && raw.getHeight() == VH)
+                ? raw.copy(Bitmap.Config.ARGB_8888, false)
+                : Bitmap.createScaledBitmap(raw, VW, VH, true);
         raw.recycle();
         return scaled;
     }
@@ -551,7 +558,10 @@ public class TaobaoFarmBot {
 
             try {
                 status("准备淘宝应用…");
-                if (!TB_PKG.equals(pkg())) { startApp(); sleep(2.0); }
+                if (!ensureTaobaoEntryPage()) {
+                    status("未能回到手机淘宝的「芭芭农场」入口页，已安全中止（避免误触其他应用）");
+                    return;
+                }
 
                 if (screenHasText(POPUP_MARKERS)) {
                     status("已在任务弹窗，跳过入口步骤");
@@ -665,6 +675,7 @@ public class TaobaoFarmBot {
         } catch (StopException se) {
             status("已手动停止。" + reportSummary());
         } catch (Throwable t) {
+            android.util.Log.e("JdAutoBot", "TaobaoFarmBot 异常堆栈", t);
             status("任务异常：" + t.getClass().getSimpleName() + " " + t.getMessage() + "。" + reportSummary());
         } finally {
             running = false;
@@ -683,15 +694,62 @@ public class TaobaoFarmBot {
 
     // ==================== 入口 ====================
 
-    private void executeEntrySteps() {
-        status("点击首页「芭芭农场」…");
-        boolean ok = clickTextWait("芭芭农场", true, 10);
-        if (!ok) {
+    /**
+     * 确保当前前台是手机淘宝 App 且屏幕上能找到「芭芭农场」入口。
+     * 防止拉起淘宝超时/失败时仍在支付宝等其他 App 里点同名「芭芭农场」。
+     */
+    private boolean ensureTaobaoEntryPage() {
+        for (int i = 0; i < 12; i++) {
+            checkStop();
+            // 淘宝冷启动常叠「好友给你分享了淘口令」和「明日7点后领肥料」两层弹窗，先关再判断入口
+            dismissSharePopup();
+            dismissInterstitial();
+            if (screenHasText(POPUP_MARKERS) && TB_PKG.equals(pkg())) return true;
+            if (!TB_PKG.equals(pkg())) {
+                status("当前不在手机淘宝(" + pkg() + ")，拉起淘宝…");
+                startApp();
+                sleep(5.5);
+                continue;
+            }
+            // 已在手机淘宝：若找到「芭芭农场」入口文字则就绪
+            if (anyNativeText(new String[]{"芭芭农场"})) return true;
             invalidateOcr();
-            ok = clickOcrText(new String[]{"芭芭农场"});
+            if (screenHasText(new String[]{"芭芭农场"})) return true;
+            // 在淘宝内深层页，先按返回退回首页
+            status("已在淘宝但未见入口，按返回退回淘宝首页…");
+            svc.pressBack();
+            sleep(1.6);
+            if (i == 5) {
+                status("返回多次无效，重启淘宝回首页…");
+                try {
+                    svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
+                    sleep(0.8);
+                    ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+                    if (am != null) am.killBackgroundProcesses(TB_PKG);
+                    sleep(1.0);
+                } catch (Exception ignored) {}
+            }
         }
-        if (!ok) throw new RuntimeException("入口点击芭芭农场失败");
-        sleep(2.0);
+        return false;
+    }
+
+    private void executeEntrySteps() {
+        dismissSharePopup();
+        dismissInterstitial();
+        invalidateOcr();
+        boolean alreadyInFarm = screenHasText(new String[]{"集肥料"}) && screenHasText(new String[]{"施肥", "合种"});
+        if (alreadyInFarm) {
+            status("已在芭芭农场主页，直接打开集肥料弹窗…");
+        } else {
+            status("点击首页「芭芭农场」…");
+            boolean ok = clickTextWait("芭芭农场", true, 10);
+            if (!ok) {
+                invalidateOcr();
+                ok = clickOcrText(new String[]{"芭芭农场"});
+            }
+            if (!ok) throw new RuntimeException("入口点击芭芭农场失败");
+            sleep(4.0);
+        }
 
         clickTextWait("做任务赚肥料", true, 4);
         if (!anyNativeText(new String[]{"做任务赚肥料"})) {
@@ -715,6 +773,28 @@ public class TaobaoFarmBot {
         }
         tapRatio(0.75, 0.772);
         sleep(0.8);
+        return true;
+    }
+
+    /** 小游戏退出挽留弹窗（「现在退出的话，体力就浪费了哦」），点「退出游戏」不继续玩。 */
+    private boolean dismissGameExitDialog() {
+        if (!screenHasText(new String[]{"现在退出的话", "体力就浪费了", "退出游戏"})) return false;
+        status("关闭小游戏退出挽留弹窗…");
+        if (!clickOcrText(new String[]{"退出游戏"})) {
+            tapRatio(0.826, 0.343);
+        }
+        sleep(1.5);
+        invalidateOcr();
+        return true;
+    }
+
+    /** 关闭淘宝剪贴板「好友给你分享了…淘口令」网页弹窗（原生树无关闭节点，其 × 固定在 0.5,0.832）。 */
+    private boolean dismissSharePopup() {
+        if (!screenHasText(new String[]{"给你分享了", "淘口令", "我要举报"})) return false;
+        status("关闭淘宝淘口令分享弹窗…");
+        tapRatio(0.5, 0.832);
+        sleep(1.2);
+        invalidateOcr();
         return true;
     }
 
@@ -778,6 +858,10 @@ public class TaobaoFarmBot {
     private boolean ensurePopup() {
         invalidateOcr();
         if (screenHasText(POPUP_MARKERS)) return true;
+        dismissSharePopup();
+        dismissInterstitial();
+        dismissGameExitDialog();
+        if (screenHasText(POPUP_MARKERS)) return true;
         dismissNetworkError();
         if (screenHasText(new String[]{"好物上新", "农场好物系列"})) {
             clickPopupEntry();
@@ -792,6 +876,8 @@ public class TaobaoFarmBot {
             invalidateOcr();
             if (screenHasText(POPUP_MARKERS)) return true;
         }
+        // 商品页常叠「领取补贴」等原生关闭弹窗，先关掉再逐级返回
+        dismissHomeOverlay();
         for (int attempt = 1; attempt <= MAX_BACK_TIMES; attempt++) {
             checkStop();
             if (screenHasText(POPUP_MARKERS)) return true;
@@ -808,6 +894,10 @@ public class TaobaoFarmBot {
             goBack();
             sleep(0.8);
             invalidateOcr();
+            dismissHomeOverlay();
+            dismissSharePopup();
+            dismissInterstitial();
+            dismissGameExitDialog();
         }
         return recoverPopupFromHome();
     }
@@ -857,6 +947,7 @@ public class TaobaoFarmBot {
                 sleep(0.8);
                 invalidateOcr();
             }
+            dismissSharePopup();
             dismissHomeOverlay();
             try { executeEntrySteps(); } catch (Exception ignored) {}
             invalidateOcr();

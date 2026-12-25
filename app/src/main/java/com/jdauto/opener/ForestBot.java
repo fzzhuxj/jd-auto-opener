@@ -95,7 +95,7 @@ public class ForestBot {
     public void requestStop() { stopRequested = true; }
 
     private void checkStop() {
-        if (stopRequested) throw new StopException();
+        if (stopRequested || JdAccessibilityService.globalStopFlag) throw new StopException();
     }
 
     private void sleep(long ms) {
@@ -112,6 +112,7 @@ public class ForestBot {
     }
 
     private void status(String s) {
+        android.util.Log.i("JdAutoBot", "[森林] " + s);
         Prefs.setForestStatus(ctx, s);
     }
 
@@ -168,7 +169,9 @@ public class ForestBot {
         if (raw == null) return curImg;
         realW = raw.getWidth();
         realH = raw.getHeight();
-        Bitmap scaled = Bitmap.createScaledBitmap(raw, VW, VH, true);
+        Bitmap scaled = (raw.getWidth() == VW && raw.getHeight() == VH)
+                ? raw.copy(Bitmap.Config.ARGB_8888, false)
+                : Bitmap.createScaledBitmap(raw, VW, VH, true);
         raw.recycle();
         Mat rgba = new Mat();
         Mat bgr = new Mat();
@@ -200,24 +203,22 @@ public class ForestBot {
     }
 
     private String pkg() {
-        String p = svc.foregroundPackage;
-        if (p == null || p.isEmpty()) {
-            try {
-                AccessibilityNodeInfo r = svc.rootNode();
-                if (r != null && r.getPackageName() != null) p = r.getPackageName().toString();
-            } catch (Exception ignored) {}
+        // 优先实时读取当前窗口根节点包名；但顶部通知横幅/控制中心（含 systemui）只是临时浮层，底层真实前台包名取 foregroundPackage
+        String p = null;
+        try {
+            AccessibilityNodeInfo r = svc.rootNode();
+            if (r != null && r.getPackageName() != null) p = r.getPackageName().toString();
+        } catch (Exception ignored) {}
+        if (p != null && p.toLowerCase().contains("systemui")) {
+            String fg = svc.foregroundPackage;
+            if (fg != null && !fg.isEmpty() && !fg.toLowerCase().contains("systemui")) return fg;
         }
+        if (p == null || p.isEmpty()) p = svc.foregroundPackage;
         return p == null ? "" : p;
     }
 
     private void openAlipay() {
-        try {
-            Intent i = ctx.getPackageManager().getLaunchIntentForPackage(ALIPAY_PKG);
-            if (i != null) {
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                svc.startActivity(i);
-            }
-        } catch (Exception ignored) {}
+        AppOpener.launchPkgViaProxy(ctx, ALIPAY_PKG);
     }
 
     private void ensureAlipay() {
@@ -339,16 +340,19 @@ public class ForestBot {
         int rw = Math.min(VW, x + r) - x0, rh = Math.min(VH, y + r) - y0;
         if (rw <= 0 || rh <= 0 || curImg == null) return false;
         Mat roi = new Mat(curImg, new org.opencv.core.Rect(x0, y0, rw, rh));
-        Mat hsv = new Mat(), m = new Mat();
-        double ratio = 0;
+        Mat hsv = new Mat(), m = new Mat(), gm = new Mat();
+        double ratio = 0, gratio = 0;
         try {
             Imgproc.cvtColor(roi, hsv, Imgproc.COLOR_BGR2HSV);
             Core.inRange(hsv, new Scalar(5, 140, 180), new Scalar(35, 255, 255), m);
+            Core.inRange(hsv, new Scalar(45, 90, 110), new Scalar(92, 255, 255), gm);
             ratio = Core.countNonZero(m) / (double) (rw * rh);
+            gratio = Core.countNonZero(gm) / (double) (rw * rh);
         } finally {
-            release(roi); release(hsv); release(m);
+            release(roi); release(hsv); release(m); release(gm);
         }
-        return ratio > 0.12;
+        // 排除绿色胶囊按钮（防止「去看看」绿色按钮因节点偏移压到旁边的 +30g 黄色角标被误判为黄色）
+        return gratio < 0.15 && ratio > 0.15;
     }
 
     // ================= 主流程 =================
@@ -486,7 +490,8 @@ public class ForestBot {
         } catch (StopException se) {
             status("已手动停止。累计：自球" + ownCount + " 好友收" + totOk + " 领奖弹窗已处理");
         } catch (Throwable t) {
-            status("异常中止：" + t.getClass().getSimpleName() + "（累计自球" + ownCount + " 好友收" + totOk + "）");
+            android.util.Log.e("JdAutoBot", "ForestBot 异常堆栈", t);
+            status("异常中止：" + t.getClass().getSimpleName() + " " + String.valueOf(t.getMessage()).replace("\n", " ") + "（累计自球" + ownCount + " 好友收" + totOk + "）");
         } finally {
             setCur(null);
             for (Mat m : tplCache.values()) release(m);
@@ -532,12 +537,33 @@ public class ForestBot {
 
     // ================= 归一与森林导航 =================
 
+    private void restartAlipayHome() {
+        // 与原脚本 d.app_start(ALIPAY, stop=True) 一致：回桌面→杀后台进程→冷启动回首页，避免残留 H5 页面和退穿桌面
+        try {
+            svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
+        } catch (Exception ignored) {}
+        sleep(900);
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) am.killBackgroundProcesses(ALIPAY_PKG);
+        } catch (Exception ignored) {}
+        sleep(1000);
+        openAlipay();
+        sleep(4500);
+    }
+
     private boolean ensureForestHome(String tag) {
         for (int i = 0; i < 12; i++) {
             checkStop();
+            if (svc.rootNode() == null && (pkg() == null || pkg().isEmpty())) {
+                status(tag + "：无障碍连接不可用（rootNode为空），停止任务");
+                return false;
+            }
             if (!ALIPAY_PKG.equals(pkg())) {
+                status(tag + "：当前不在支付宝(" + pkg() + ")，拉起支付宝…");
                 openAlipay();
-                sleep(2000);
+                sleep(3500);
+                continue;
             }
             screenshot();
             if (curImg != null && find(curImg, "team_entry.png", TH_TEAM).found) return true;
@@ -546,16 +572,15 @@ public class ForestBot {
             if (onHome) {
                 status(tag + "：在支付宝首页，点击蚂蚁森林入口…");
                 clickText("蚂蚁森林", true);
-                sleep(2800);
+                sleep(3200);
                 continue;
             }
             if (i >= 2) {
-                back(); sleep(600); back(); sleep(600); back(); sleep(800);
-                openAlipay();
-                sleep(2500);
+                status(tag + "：非首页非森林，强制重启支付宝回首页 (第" + (i + 1) + "次)…");
+                restartAlipayHome();
             } else {
                 back();
-                sleep(1000);
+                sleep(1200);
             }
         }
         return false;
@@ -597,14 +622,15 @@ public class ForestBot {
     }
 
     private boolean waitBackToPopup(String tag, int timeoutSec) {
+        // 与原脚本 wait_back_to_popup 一致：原地等待倒计时/跳转自动完成，超时再强制重启支付宝重进弹窗
         long end = System.currentTimeMillis() + timeoutSec * 1000L;
         while (System.currentTimeMillis() < end) {
             checkStop();
             if (onRewardPopup()) return true;
             sleep(800);
         }
-        openAlipay();
-        sleep(2500);
+        status(tag + "：等待超时未回到奖励弹窗，强制重启支付宝重进");
+        restartAlipayHome();
         return enterRewardPopup(tag + "_re");
     }
 
@@ -678,6 +704,7 @@ public class ForestBot {
             status(summaryText() + "（未进入奖励弹窗，已跳过领奖步骤）");
             return;
         }
+        Map<String, Integer> btnTries = new HashMap<>();
         for (int cycle = 0; cycle < 10; cycle++) {
             checkStop();
             popupResetScroll();
@@ -693,10 +720,17 @@ public class ForestBot {
                 }
 
                 List<Btn> btns = popupCurrentButtons(false);
-                if (!btns.isEmpty()) {
+                // 同一个屏幕位置的按钮最多处理 2 次；消不掉的按钮自动跳过，防止死循环
+                Btn pick = null;
+                for (Btn cand : btns) {
+                    String k = cand.kind + "@" + ((int) cand.x / 40) + "_" + ((int) cand.y / 40);
+                    int cnt = btnTries.containsKey(k) ? btnTries.get(k) : 0;
+                    if (cnt < 2) { pick = cand; btnTries.put(k, cnt + 1); break; }
+                }
+                if (pick != null) {
                     emptyScreens = 0;
-                    Btn b = btns.get(0);
-                    status("领奖中：处理「" + b.kind + "」按钮…");
+                    Btn b = pick;
+                    status("领奖中：处理「" + b.kind + "」按钮 @(" + (int) b.x + "," + (int) b.y + ")…");
                     if ("立即领取".equals(b.kind)) {
                         tapV(b.x, b.y);
                         totLq++;
@@ -769,7 +803,9 @@ public class ForestBot {
         try {
             Bitmap raw = svc.takeScreenshotSync();
             if (raw == null || before == null) return true;
-            Bitmap scaled = Bitmap.createScaledBitmap(raw, VW, VH, true);
+            Bitmap scaled = (raw.getWidth() == VW && raw.getHeight() == VH)
+                    ? raw.copy(Bitmap.Config.ARGB_8888, false)
+                    : Bitmap.createScaledBitmap(raw, VW, VH, true);
             raw.recycle();
             Mat rgba = new Mat();
             Utils.bitmapToMat(scaled, rgba);

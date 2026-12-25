@@ -134,7 +134,7 @@ public abstract class BaseTaskBot {
     }
 
     protected void checkStop() {
-        if (stopRequested) throw new StopException();
+        if (stopRequested || JdAccessibilityService.globalStopFlag) throw new StopException();
     }
 
     protected void sleep(double sec) {
@@ -155,24 +155,31 @@ public abstract class BaseTaskBot {
     // ==================== 基础动作 ====================
 
     protected String pkg() {
+        // 优先实时读根节点包名；但通知横幅/控制中心(systemui)只是浮层，此时回退非 systemui 的前台包名
+        String p = null;
         try {
             AccessibilityNodeInfo r = svc.rootNode();
-            if (r != null && r.getPackageName() != null) {
-                String rp = r.getPackageName().toString();
-                if (!rp.isEmpty()) return rp;
-            }
+            if (r != null && r.getPackageName() != null) p = r.getPackageName().toString();
         } catch (Exception ignored) {}
-        return svc.foregroundPackage != null ? svc.foregroundPackage : "";
+        if (p != null && p.toLowerCase().contains("systemui")) {
+            String fg = svc.foregroundPackage;
+            if (fg != null && !fg.isEmpty() && !fg.toLowerCase().contains("systemui")) return fg;
+        }
+        if (p == null || p.isEmpty()) p = svc.foregroundPackage;
+        return p == null ? "" : p;
+    }
+
+    protected boolean isPkg(String pkgName) {
+        return pkgName != null && pkgName.equals(pkg());
     }
 
     protected void launchPkg(String pkgName) {
-        try {
-            Intent i = ctx.getPackageManager().getLaunchIntentForPackage(pkgName);
-            if (i != null) {
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                svc.startActivity(i);
-            }
-        } catch (Exception ignored) {}
+        AppOpener.launchPkgViaProxy(ctx, pkgName);
+        invalidate();
+    }
+
+    protected void launchPkgClean(String pkgName) {
+        AppOpener.launchPkgViaProxy(ctx, pkgName, true);
         invalidate();
     }
 
@@ -182,6 +189,38 @@ public abstract class BaseTaskBot {
             if (am != null) am.killBackgroundProcesses(pkgName);
         } catch (Exception ignored) {}
         invalidate();
+    }
+
+    /**
+     * 通过前台跳板拉起并确认目标包名真正到前台（内部 4 秒节流，每次重试间隔 >= waitSec 不会互相吞掉）。
+     * 返回 true 后才允许调用方做 OCR 查找或点击，杜绝拉起失败时在别的应用上乱点。
+     */
+    protected boolean ensurePkgForeground(String pkgName, int maxTry, double waitSec) {
+        for (int i = 0; i < maxTry; i++) {
+            checkStop();
+            if (isPkg(pkgName)) return true;
+            launchPkg(pkgName);
+            long end = System.currentTimeMillis() + (long) (waitSec * 1000L);
+            while (System.currentTimeMillis() < end) {
+                sleep(0.7);
+                if (isPkg(pkgName)) {
+                    sleep(1.0);
+                    return true;
+                }
+            }
+        }
+        return isPkg(pkgName);
+    }
+
+    /**
+     * 冷重启指定应用：killBackgroundProcesses 只能杀后台进程，必须先回桌面再杀，最后跳板拉起并确认前台。
+     */
+    protected boolean restartPkg(String pkgName, double waitSec) {
+        home();
+        sleep(1.0);
+        killPkg(pkgName);
+        sleep(1.2);
+        return ensurePkgForeground(pkgName, 3, Math.max(5.0, waitSec));
     }
 
     protected void tapV(double vx, double vy) {
@@ -248,7 +287,9 @@ public abstract class BaseTaskBot {
         realH = raw.getHeight();
         Bitmap scaled = null;
         try {
-            scaled = Bitmap.createScaledBitmap(raw, VW, VH, true);
+            scaled = (raw.getWidth() == VW && raw.getHeight() == VH)
+                    ? raw.copy(Bitmap.Config.ARGB_8888, false)
+                    : Bitmap.createScaledBitmap(raw, VW, VH, true);
         } catch (Exception ignored) {
         } finally {
             raw.recycle();

@@ -81,18 +81,33 @@ public class AlipayManorDrawBot extends BaseTaskBot {
         return findText(bl, "装扮抽抽乐") != null && findText(bl, "立即抽奖") != null;
     }
 
+    private boolean ensureAlipay() {
+        return ensurePkgForeground(ALIPAY_PKG, 3, 5.0);
+    }
+
+    private boolean onAlipayHome() {
+        List<Item> nodes = uiNodes();
+        // 只认首页顶部的「扫一扫/收付款」和首页宫格「支付宝会员」；
+        // 农场/庄园/森林内页也会出现「芭芭农场」「蚂蚁森林」等字样，不能拿来当首页标记
+        return findText(nodes, 0, 600, 350, 620, "扫一扫", "收付款") != null
+                || findText(nodes, 0, 300, 680, 850, "支付宝会员") != null;
+    }
+
     private boolean toAlipayHome() {
         for (int i = 0; i < 10; i++) {
             checkStop();
             if (!isAlipay()) {
                 home();
                 sleep(1.0);
-                launchPkg(ALIPAY_PKG);
-                sleep(4.0);
+                if (!ensurePkgForeground(ALIPAY_PKG, 1, 5.0)) {
+                    restartPkg(ALIPAY_PKG, 5.0);
+                }
+                sleep(1.0);
                 continue;
             }
-            List<Item> bl = ocr();
-            if (findText(bl, 900, 1280, 600, 1100, "蚂蚁庄园") != null) return true;
+            if (findText(uiNodes(), 900, 1280, 600, 1100, "蚂蚁庄园") != null) return true;
+            if (findText(ocr(), 900, 1280, 600, 1100, "蚂蚁庄园") != null) return true;
+            if (onAlipayHome()) return true;
             back();
             sleep(1.2);
         }
@@ -110,15 +125,28 @@ public class AlipayManorDrawBot extends BaseTaskBot {
     }
 
     private boolean enterManor() {
+        if (!isAlipay() && !ensureAlipay()) return false;
         if (!toAlipayHome()) return false;
-        List<Item> bl = ocr();
-        Item b = findText(bl, 900, 1280, 600, 1100, "蚂蚁庄园");
-        if (b == null) return false;
-        tapV(b.cx(), b.cy() - 70);
+        Item b = findText(ocr(), 900, 1280, 600, 1100, "蚂蚁庄园");
+        if (b == null) b = findText(uiNodes(), 900, 1280, 600, 1100, "蚂蚁庄园");
+        if (b != null) {
+            tapV(b.cx(), b.cy() - 70);
+        } else if (onAlipayHome()) {
+            // 首页原生节点与识图都漏识时的固定入口兜底（真机 K80 Ultra 右上角蚂蚁庄园图标）
+            status("【庄园抽抽乐】按首页固定坐标进入蚂蚁庄园…");
+            tapV(1132, 769);
+        } else {
+            return false;
+        }
         sleep(4.5);
         closePromoPopup();
         List<Item> after = ocr();
-        return findText(after, "领饲料", "去捐蛋", "小鸡乐园") != null;
+        List<Item> afterNodes = uiNodes();
+        // 庄园页左上角标题是稳定原生节点，比底部按钮识图更可靠（首页的蚂蚁庄园入口在右上角，不会误匹配）
+        return findText(after, "领饲料", "去捐蛋", "小鸡乐园") != null
+                || findText(afterNodes, "领饲料", "去捐蛋", "小鸡乐园") != null
+                || findText(afterNodes, 0, 400, 0, 350, "蚂蚁庄园") != null
+                || findText(after, 0, 400, 0, 350, "蚂蚁庄园") != null;
     }
 
     private boolean enterChouchoule() {
@@ -207,6 +235,10 @@ public class AlipayManorDrawBot extends BaseTaskBot {
             }
             back();
             sleep(3.0);
+            if (!isAlipay() && !ensureAlipay()) {
+                status("【庄园抽抽乐】浏览后未能回到支付宝，提前结束浏览任务");
+                return;
+            }
             Hit hit2 = null;
             for (int extra = 0; extra < 3; extra++) {
                 hit2 = browseRow(ocr(), "领取");
@@ -232,6 +264,7 @@ public class AlipayManorDrawBot extends BaseTaskBot {
         if (one != null) { tapV(one.cx(), one.cy()); sleep(3.0); }
         back();
         sleep(3.0);
+        if (!isAlipay() && !ensureAlipay()) return;
         Hit hit2 = rowButton(ocr(), new String[]{"外卖红包", "领红包"}, new String[]{"领取"}, 90, 960);
         if (hit2 == null) {
             scrollToTasks(1);
@@ -262,8 +295,11 @@ public class AlipayManorDrawBot extends BaseTaskBot {
 
     @Override
     protected int runCode() {
-        if (!isAlipay()) { launchPkg(ALIPAY_PKG); sleep(4.0); }
-        if (onChouchoule()) {
+        if (!isAlipay() && !ensureAlipay()) {
+            status("【庄园抽抽乐】无法拉起支付宝，结束本模块");
+            return 2;
+        }
+        if (isAlipay() && onChouchoule()) {
             status("【庄园抽抽乐】已在装扮抽抽乐页，跳过导航");
         } else {
             status("【庄园抽抽乐】进入支付宝蚂蚁庄园…");
@@ -285,6 +321,10 @@ public class AlipayManorDrawBot extends BaseTaskBot {
         if (tabs.isEmpty()) tabs.add(new Tab(0, 0, "默认"));
         for (int idx = 0; idx < tabs.size(); idx++) {
             checkStop();
+            if (!isAlipay() && !ensureAlipay()) {
+                status("【庄园抽抽乐】支付宝不在前台且拉不回，安全结束");
+                return 1;
+            }
             Tab t = tabs.get(idx);
             status("【庄园抽抽乐】处理页签 " + (idx + 1) + "/" + tabs.size() + "：" + t.name);
             topOfPage(5);

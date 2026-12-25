@@ -63,6 +63,23 @@ public class AlipayFarmBot extends BaseTaskBot {
 
     private boolean isAlipay() { return pkg().contains("AlipayGphone"); }
 
+    private boolean onAlipayHome() {
+        List<Item> nodes = uiNodes();
+        // 只认首页顶部「扫一扫/收付款」和首页宫格「支付宝会员」：
+        // 「芭芭农场」「蚂蚁庄园」「蚂蚁森林」在各内页标题/入口里都会出现，不能当首页标记
+        return findText(nodes, 0, 600, 350, 620, "扫一扫", "收付款") != null
+                || findText(nodes, 0, 300, 680, 850, "支付宝会员") != null;
+    }
+
+    /** 已在支付宝芭芭农场主页（未打开任务弹窗）时为真，避免在此页误点首页宫格坐标。 */
+    private boolean onAlipayFarmHome() {
+        List<Item> nodes = uiNodes();
+        boolean title = findText(nodes, 0, 450, 0, 350, "支付宝·芭芭农场", "芭芭农场") != null
+                || findText(ocr(), 0, 450, 0, 350, "支付宝·芭芭农场", "芭芭农场") != null;
+        if (!title) return false;
+        return findText(nodes, "做任务集肥料") == null && findText(ocr(), "做任务集肥料") == null;
+    }
+
     private Item findText(List<Item> bl, int xMin, int xMax, int yMin, int yMax, String... kws) {
         for (Item b : bl) {
             double cx = b.cx(), cy = b.cy();
@@ -107,19 +124,25 @@ public class AlipayFarmBot extends BaseTaskBot {
         return null;
     }
 
-    private void toAlipayHome() {
-        for (int i = 0; i < 3; i++) {
+    private boolean toAlipayHome() {
+        // 与原脚本一致：在支付宝内逐级返回到首页；若已退出支付宝则通过跳板重新拉起
+        for (int i = 0; i < 10; i++) {
             checkStop();
-            if (isAlipay()) break;
+            if (!isAlipay()) {
+                home();
+                sleep(1.0);
+                for (int k = 0; k < 3 && !isAlipay(); k++) {
+                    if (ensurePkgForeground(ALIPAY_PKG, 1, 5.0)) break;
+                    if (k == 1) restartPkg(ALIPAY_PKG, 5.0);
+                }
+                sleep(1.0);
+                continue;
+            }
+            if (onAlipayHome()) return true;
             back();
             sleep(1.2);
         }
-        if (!isAlipay()) {
-            home();
-            sleep(1.2);
-            launchPkg(ALIPAY_PKG);
-            sleep(4.0);
-        }
+        return isAlipay() && onAlipayHome();
     }
 
     private void upToTop(int n) {
@@ -130,32 +153,73 @@ public class AlipayFarmBot extends BaseTaskBot {
         sleep(1.0);
     }
 
+    /** 关闭支付宝芭芭农场冷启动的「农场抽抽乐上新啦 / 大额红包加码」宣传弹窗。 */
+    private boolean dismissFarmPromo() {
+        Item b = findText(uiNodes(), 1000, 1280, 450, 850, "关闭");
+        if (b == null && findText(ocr(), "农场抽抽乐上新啦", "大额红包加码") != null) {
+            status("【支付宝农场】关闭农场宣传弹窗…");
+            tapV(1155, 641);
+            sleep(1.5);
+            return true;
+        }
+        if (b == null) return false;
+        status("【支付宝农场】关闭农场宣传弹窗…");
+        tapV(b.cx(), b.cy());
+        sleep(1.5);
+        return true;
+    }
+
     private boolean ensureFarmTaskList(int maxTry) {
         for (int i = 0; i < maxTry; i++) {
             checkStop();
+            if (!isAlipay() && !toAlipayHome()) continue;
+            dismissFarmPromo();
             List<Item> bl = ocr();
-            boolean found = false;
-            for (Item b : bl) if (b.label.contains("做任务集肥料")) { found = true; break; }
+            List<Item> nodes = uiNodes();
+            boolean found = findText(bl, "做任务集肥料") != null || findText(nodes, "做任务集肥料") != null;
             if (found) return true;
             Item b = findText(bl, 900, 1280, 1700, 2772, "领肥料");
             if (b != null) { tapItem(b, 3.0); continue; }
+            // 农场主页右下「领肥料」小字 OCR 常漏识，用固定坐标点开「做任务集肥料」弹窗
+            if (onAlipayFarmHome()) {
+                status("【支付宝农场】点击右下「领肥料」打开任务列表…");
+                tapV(1120, 2070);
+                sleep(3.0);
+                continue;
+            }
             b = findText(bl, 400, 850, 300, 1600, "芭芭农场");
-            if (b != null && isAlipay()) { tapItem(b, 4.0); continue; }
+            if (b == null) b = findText(nodes, 400, 850, 300, 1600, "芭芭农场");
+            if (b != null && isAlipay()) { tapV(b.cx(), b.cy() - 70); sleep(4.0); continue; }
+            if (isAlipay() && onAlipayHome()) {
+                status("【支付宝农场】按首页固定坐标进入芭芭农场…");
+                tapV(638, 769);
+                sleep(4.0);
+                continue;
+            }
             if (!isAlipay()) { toAlipayHome(); continue; }
             back(2.0);
         }
-        for (Item b : ocr()) if (b.label.contains("做任务集肥料")) return true;
-        return false;
+        return findText(ocr(), "做任务集肥料") != null || findText(uiNodes(), "做任务集肥料") != null;
     }
 
     private boolean openFarmFromHome() {
-        toAlipayHome();
+        if (!toAlipayHome()) return false;
         for (int i = 0; i < 12; i++) {
             checkStop();
-            List<Item> bl = ocr();
-            Item b = findText(bl, 400, 850, 300, 1600, "芭芭农场");
+            if (!isAlipay() && !toAlipayHome()) continue;
+            dismissFarmPromo();
+            if (findText(uiNodes(), "支付宝·芭芭农场") != null) return ensureFarmTaskList(6);
+            Item b = findText(ocr(), 400, 850, 300, 1600, "芭芭农场");
+            if (b == null) b = findText(uiNodes(), 400, 850, 300, 1600, "芭芭农场");
             if (b != null) {
-                tapItem(b, 4.0);
+                tapV(b.cx(), b.cy() - 70);
+                sleep(4.0);
+                return ensureFarmTaskList(6);
+            }
+            if (i >= 2 && onAlipayHome()) {
+                status("【支付宝农场】按首页固定坐标进入芭芭农场…");
+                tapV(638, 769);
+                sleep(4.0);
                 return ensureFarmTaskList(6);
             }
             swipeVertical(1900, 800, 400, 1.0);
@@ -217,6 +281,7 @@ public class AlipayFarmBot extends BaseTaskBot {
     }
 
     private int claimAllVisible() {
+        if (!isAlipay()) return 0;
         List<Item> bl = ocr();
         List<Item> targets = new ArrayList<>();
         for (Item b : bl) if ("领取".equals(b.label) && b.cx() > 900) targets.add(b);
@@ -279,19 +344,22 @@ public class AlipayFarmBot extends BaseTaskBot {
             tapV(hit.x, hit.y);
             sleep(3.0);
             doAction("browse15", 0);
-            if (!isAlipay()) toAlipayHome();
-            ensureFarmTaskList(6);
+            if (!isAlipay() && !toAlipayHome()) break;
+            if (!ensureFarmTaskList(6)) break;
         }
 
         Set<String> done = new HashSet<>();
         for (int roundNo = 1; roundNo <= 15; roundNo++) {
             checkStop();
             status("【支付宝农场】任务列表第 " + roundNo + " 轮…");
-            ensureFarmTaskList(6);
+            if (!ensureFarmTaskList(6)) break;
             upToTop(8);
             boolean progress = false;
             for (int page = 0; page < 9; page++) {
                 checkStop();
+                if (!isAlipay()) {
+                    if (!toAlipayHome() || !ensureFarmTaskList(4)) break;
+                }
                 List<Item> bl = ocr();
                 if (claimAllVisible() > 0) { progress = true; bl = ocr(); }
 
@@ -328,6 +396,7 @@ public class AlipayFarmBot extends BaseTaskBot {
     }
 
     private void runLottery() {
+        if (!isAlipay()) return;
         List<Item> bl = ocr();
         boolean inLottery = false;
         for (Item b : bl) if (b.label.contains("做任务得抽奖机会") || b.label.contains("立即抽奖")) { inLottery = true; break; }
@@ -342,6 +411,7 @@ public class AlipayFarmBot extends BaseTaskBot {
         };
         for (String[] w : want) {
             checkStop();
+            if (!isAlipay() && !toAlipayHome()) continue;
             Hit hit = findButtonNearTitle(ocr(), w[0], new String[]{w[1]});
             if (hit == null) {
                 for (int k = 0; k < 8; k++) {
@@ -373,13 +443,15 @@ public class AlipayFarmBot extends BaseTaskBot {
                     back(2.0);
                 }
             }
-            Item claimBtn = null;
-            List<Item> cur = ocr();
-            for (Item b : cur) if ("领取".equals(b.label) && b.cx() >= 900 && b.cy() >= 100) { claimBtn = b; break; }
-            if (claimBtn == null) {
-                for (Item b : cur) if (b.label.contains("领取") && !b.label.contains("已领取") && b.cx() >= 900 && b.cy() >= 100) { claimBtn = b; break; }
+            if (isAlipay()) {
+                Item claimBtn = null;
+                List<Item> cur = ocr();
+                for (Item b : cur) if ("领取".equals(b.label) && b.cx() >= 900 && b.cy() >= 100) { claimBtn = b; break; }
+                if (claimBtn == null) {
+                    for (Item b : cur) if (b.label.contains("领取") && !b.label.contains("已领取") && b.cx() >= 900 && b.cy() >= 100) { claimBtn = b; break; }
+                }
+                if (claimBtn != null) tapItem(claimBtn, 2.0);
             }
-            if (claimBtn != null) tapItem(claimBtn, 2.0);
             upToTop(8);
         }
         Item b = findText(ocr(), 400, 850, 0, 2772, "立即抽奖");
@@ -388,7 +460,10 @@ public class AlipayFarmBot extends BaseTaskBot {
 
     @Override
     protected int runCode() {
-        if (!isAlipay()) { launchPkg(ALIPAY_PKG); sleep(4.0); }
+        if (!isAlipay() && !ensurePkgForeground(ALIPAY_PKG, 3, 5.0)) {
+            status("【支付宝农场】无法拉起支付宝，结束本模块");
+            return 1;
+        }
         status("【支付宝农场】开始打开支付宝芭芭农场…");
         if (!openFarmFromHome()) {
             status("【支付宝农场】未能进入农场任务列表，结束本模块");
