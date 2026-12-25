@@ -37,7 +37,11 @@ public class JdAccessibilityService extends AccessibilityService {
                 || (jobThread != null && jobThread.isAlive());
     }
 
+    public static volatile boolean globalStopFlag = false;
+
     public void stopAnyBot() {
+        globalStopFlag = true;
+        android.util.Log.i("JdAutoBot", "收到停止指令 runningBot=" + runningBot + " runningTbBot=" + runningTbBot + " activeSubBot=" + activeSubBot);
         synchronized (this) {
             suiteStopRequested = true;
             if (runningBot != null) runningBot.requestStop();
@@ -54,6 +58,7 @@ public class JdAccessibilityService extends AccessibilityService {
     private android.os.PowerManager.WakeLock suiteCpuLock, suiteScrLock;
 
     private void suiteStatus(String s) {
+        android.util.Log.i("JdAutoBot", "[全套] " + s);
         Prefs.setStatusKey(this, Prefs.KEY_SUITE_STATUS, s);
     }
 
@@ -69,6 +74,7 @@ public class JdAccessibilityService extends AccessibilityService {
         }
         Prefs.clearNav(this);
         suiteStopRequested = false;
+        globalStopFlag = false;
         jobThread = new Thread(() -> runJobLoop(job), "jdauto-job-" + job);
         jobThread.start();
     }
@@ -371,6 +377,7 @@ public class JdAccessibilityService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        mainHandler.removeCallbacks(wakePathGuard);
         if (instance == this) instance = null;
         super.onDestroy();
     }
@@ -519,10 +526,77 @@ public class JdAccessibilityService extends AccessibilityService {
     public void onInterrupt() {
     }
 
+    private long lastWakePathAllowAt = 0L;
+
+    /** 仅使用无障碍 ACTION_CLICK（不调用会阻塞主线程等待手势回调的 tapReal）。 */
+    public boolean autoAllowWakePathDialog() {
+        long now = System.currentTimeMillis();
+        if (now - lastWakePathAllowAt < 1500L) return false;
+        AccessibilityNodeInfo root = null;
+        try {
+            root = getRootInActiveWindow();
+            if (root == null) return false;
+            CharSequence rp = root.getPackageName();
+            String pkgStr = rp != null ? rp.toString() : "";
+            if (!pkgStr.contains("securitycenter")) return false;
+            StringBuilder allText = new StringBuilder();
+            AccessibilityNodeInfo btn = findNodeByText(root, "始终允许", allText, new int[]{0});
+            if (btn == null) return false;
+            String joined = allText.toString();
+            if (!joined.contains("想要打开") && !joined.contains("启动应用")) return false;
+            lastWakePathAllowAt = now;
+            android.util.Log.i("JdAutoBot", "检测到小米链式启动确认弹窗，自动点击「始终允许」放行");
+            AccessibilityNodeInfo target = btn;
+            for (int i = 0; i < 4 && target != null; i++) {
+                if (target.isClickable() && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true;
+                }
+                AccessibilityNodeInfo parent = target.getParent();
+                target = parent;
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private AccessibilityNodeInfo findNodeByText(AccessibilityNodeInfo n, String exact, StringBuilder allText, int[] cnt) {
+        if (n == null || cnt[0] > 600) return null;
+        cnt[0]++;
+        try {
+            CharSequence t = n.getText();
+            if (t != null) {
+                String s = t.toString().trim();
+                allText.append(s).append(' ');
+                if (exact.equals(s)) return n;
+            }
+            for (int i = 0; i < n.getChildCount() && i < 40; i++) {
+                AccessibilityNodeInfo c = n.getChild(i);
+                if (c != null) {
+                    AccessibilityNodeInfo hit = findNodeByText(c, exact, allText, cnt);
+                    if (hit != null) return hit;
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private final Runnable wakePathGuard = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                if (isAnyBotRunning()) autoAllowWakePathDialog();
+            } catch (Throwable ignored) {}
+            mainHandler.postDelayed(this, 1200L);
+        }
+    };
+
     @Override
     public void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
         Prefs.clearNav(this);
+        mainHandler.removeCallbacks(wakePathGuard);
+        mainHandler.postDelayed(wakePathGuard, 1200L);
     }
 }

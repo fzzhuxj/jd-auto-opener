@@ -80,6 +80,14 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <activity
+            android:name=".LaunchPkgActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="standard"
+            android:taskAffinity=".launchproxy"
+            android:theme="@style/AppTheme" />
+
         <receiver
             android:name=".TriggerReceiver"
             android:exported="false" />

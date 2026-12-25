@@ -58,13 +58,77 @@ public class ZddGuangguangBot extends BaseTaskBot {
         return findTextX(bs, kw, 0, 1280);
     }
 
+    private boolean isJd() { return JD_PKG.equals(pkg()); }
+
+    private double[] findInRect(List<Item> bs, int xMin, int xMax, int yMin, int yMax, String kw) {
+        for (Item b : bs) {
+            if (!b.valid()) continue;
+            double cx = b.cx(), cy = b.cy();
+            if (cx >= xMin && cx <= xMax && cy >= yMin && cy <= yMax && b.label.contains(kw)) {
+                return new double[]{cx, cy};
+            }
+        }
+        return null;
+    }
+
+    private boolean onJdHome() {
+        if (!isJd()) return false;
+        List<Item> bs = blocks();
+        return findInRect(bs, 300, 650, 150, 320, "秒送") != null
+                || findInRect(uiNodes(), 300, 650, 150, 320, "秒送") != null;
+    }
+
+    /** 从京东深层活动页逐级返回到首页，避免依赖 killBackgroundProcesses（澎湃常保活旧任务栈）。 */
+    private void backToJdHome() {
+        for (int i = 0; i < 8; i++) {
+            checkStop();
+            if (onJdHome()) return;
+            if (!isJd()) {
+                if (!ensurePkgForeground(JD_PKG, 1, 4.5)) continue;
+                sleep(1.5);
+                continue;
+            }
+            back();
+            sleep(1.0);
+        }
+    }
+
+    /** 外部 H5 活动页卡死（返回键与点击均无效）时的强恢复：回桌面杀后台再冷启动。 */
+    private void forceJdHome() {
+        status("【种豆得豆】外部活动页无响应，重启京东恢复…");
+        home();
+        sleep(1.2);
+        killPkg(JD_PKG);
+        sleep(1.5);
+        launchPkgClean(JD_PKG);
+        sleep(6.0);
+        backToJdHome();
+    }
+
+    /** 关闭种豆得豆主页的「连续签到奖励」弹窗（× 在 0.914,0.261）。 */
+    private boolean dismissZddPopup() {
+        String j = txtOf(blocks());
+        if (!j.contains("连续签到奖励") && !j.contains("连签7天最高得")
+                && !j.contains("从京东首页进种豆得豆")) return false;
+        status("【种豆得豆】关闭连续签到奖励弹窗…");
+        tapV(1170, 724);
+        sleep(1.5);
+        return true;
+    }
+
     private boolean backToTask(int maxPress) {
         for (int i = 0; i < maxPress; i++) {
             checkStop();
-            back();
+            if (isJd()) back();
             sleep(1.3);
+            dismissZddPopup();
+            if (!isJd()) {
+                if (!ensurePkgForeground(JD_PKG, 1, 4.5)) continue;
+                sleep(1.5);
+            }
             String joined = txtOf(blocks());
             if (joined.contains("做任务得更多收获值")) return true;
+            if (onJdHome()) return false;
             if (joined.contains("瓜分5千万京豆") || (joined.contains("种豆得豆") && joined.contains("赚收获值"))) {
                 double[] p = findTextX(blocks(), "赚收获值");
                 if (p != null) {
@@ -94,13 +158,26 @@ public class ZddGuangguangBot extends BaseTaskBot {
     }
 
     private void launchJd() {
-        launchPkg(JD_PKG);
-        sleep(5);
+        ensurePkgForeground(JD_PKG, 2, 5.0);
+        sleep(2);
     }
 
     private boolean enterTaskPage(int maxTry) {
         for (int attempt = 0; attempt < maxTry; attempt++) {
             checkStop();
+            if (!isJd()) {
+                launchJd();
+                if (!isJd()) continue;
+            }
+            dismissZddPopup();
+            // 外部活动页/首页都没有种豆得豆入口时，先逐级退回京东首页
+            List<Item> pre = blocks();
+            String pj = txtOf(pre);
+            if (!pj.contains("做任务得更多收获值") && !pj.contains("赚收获值")
+                    && !pj.contains("种豆得豆") && !onJdHome()) {
+                backToJdHome();
+                if (!onJdHome() && attempt >= 1) forceJdHome();
+            }
             List<Item> bs = blocks();
             String j = txtOf(bs);
             if (j.contains("活动太火爆")) {
@@ -150,18 +227,20 @@ public class ZddGuangguangBot extends BaseTaskBot {
             }
             if (continued) continue;
 
-            killPkg(JD_PKG);
-            home();
-            sleep(1);
-            launchJd();
+            forceJdHome();
+            sleep(1.5);
         }
-        return txtOf(blocks()).contains("做任务得更多收获值");
+        return isJd() && txtOf(blocks()).contains("做任务得更多收获值");
     }
 
     @Override
     protected int runCode() {
-        if (!pkg().contains(JD_PKG)) { launchJd(); }
-        if (!enterTaskPage(3)) {
+        if (!isJd() && !ensurePkgForeground(JD_PKG, 3, 5.0)) {
+            status("【种豆得豆】无法拉起京东，跳过本段");
+            return 1;
+        }
+        launchJd();
+        if (!enterTaskPage(5)) {
             String j = txtOf(blocks());
             status(j.contains("活动太火爆") ? "【种豆得豆】服务端限流「活动太火爆」，本次跳过，稍后可单独重跑"
                     : "【种豆得豆】未能进入「做任务得更多收获值」弹窗，跳过本段");
@@ -176,6 +255,10 @@ public class ZddGuangguangBot extends BaseTaskBot {
         Set<Integer> triedY = new HashSet<>();
         for (int page = 0; page < 20; page++) {
             checkStop();
+            if (!isJd() && !enterTaskPage(5)) {
+                status("【种豆得豆】不在京东且重进失败，结束本段");
+                break;
+            }
             List<Item> bs = blocks();
             String joined = txtOf(bs);
             if (!joined.contains("做任务得更多收获值")) {
@@ -201,8 +284,11 @@ public class ZddGuangguangBot extends BaseTaskBot {
             sleep(3);
             refusePopup(blocks());
             sleep(Math.max(2, dwellSec - 3));
-            boolean ok = backToTask(2);
-            if (!ok) enterTaskPage(3);
+            boolean ok = backToTask(4);
+            if (!ok) {
+                if (!onJdHome()) forceJdHome();
+                enterTaskPage(5);
+            }
             done++;
         }
         status("【种豆得豆】逛一逛结束，共完成 " + done + " 项");

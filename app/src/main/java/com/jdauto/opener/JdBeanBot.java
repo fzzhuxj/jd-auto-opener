@@ -55,6 +55,7 @@ public class JdBeanBot extends BaseTaskBot {
     }
 
     private boolean isBeanPage() {
+        if (!pkg().contains(JD_PKG)) return false;
         String all = joinAll(sense());
         return (all.contains("查看明细") && (all.contains("刮卡") || all.contains("京豆")))
                 || all.contains("做任务解锁刮卡");
@@ -82,6 +83,7 @@ public class JdBeanBot extends BaseTaskBot {
     private void closePopups() {
         for (int i = 0; i < 4; i++) {
             checkStop();
+            if (!pkg().contains(JD_PKG)) return;
             List<Item> nodes = sense();
             boolean acted = false;
             for (String kw : POPUP_KWS) {
@@ -100,13 +102,12 @@ public class JdBeanBot extends BaseTaskBot {
     private boolean ensureJd() {
         if (!pkg().contains(JD_PKG)) {
             status("正在拉起京东…");
-            launchPkg(JD_PKG);
-            sleep(3);
         }
-        return pkg().contains(JD_PKG);
+        return ensurePkgForeground(JD_PKG, 3, 5.0);
     }
 
     private boolean navigateToBean() {
+        if (!pkg().contains(JD_PKG)) return false;
         List<Item> nodes = sense();
         Pos me = null;
         for (Item it : nodes) {
@@ -147,6 +148,7 @@ public class JdBeanBot extends BaseTaskBot {
         if (isBeanPage()) { closePopups(); return true; }
         for (int step = 0; step < maxSteps; step++) {
             checkStop();
+            if (!pkg().contains(JD_PKG) && !ensureJd()) continue;
             checkSecurity();
             if (isGamePage()) {
                 Pos pos = null;
@@ -174,10 +176,7 @@ public class JdBeanBot extends BaseTaskBot {
             sleep(1.0);
         }
         status("多次未回到京豆页，重启京东重新进入…");
-        killPkg(JD_PKG);
-        home();
-        sleep(1.0);
-        ensureJd();
+        restartPkg(JD_PKG, 5.0);
         sleep(1.5);
         navigateToBean();
         closePopups();
@@ -253,7 +252,11 @@ public class JdBeanBot extends BaseTaskBot {
             List<Item> nodes = sense();
             if (!getPending(nodes).isEmpty()) return true;
             boolean panelOpen = false;
-            for (Item it : nodes) if (it.hit("做任务解锁京豆刮卡")) { panelOpen = true; break; }
+            for (Item it : nodes) {
+                if (it.hit("做任务解锁京豆刮卡") || it.hit("做任务解锁刮卡") || it.hit("刮卡次数")) {
+                    panelOpen = true; break;
+                }
+            }
             if (panelOpen) return true;
             Pos pos = findItem(nodes, "全部任务", true);
             if (pos == null) pos = findItem(nodes, "全部任务", false);

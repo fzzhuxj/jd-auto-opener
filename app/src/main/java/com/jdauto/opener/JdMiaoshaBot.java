@@ -50,29 +50,57 @@ public class JdMiaoshaBot extends BaseTaskBot {
         return false;
     }
 
-    private boolean openHome() {
-        killPkg(JD_PKG);
-        home();
-        sleep(1.2);
-        launchPkg(JD_PKG);
-        sleep(6);
-        for (int i = 0; i < 3; i++) {
-            checkStop();
-            if (has(ocr(), "秒送")) return true;
-            sleep(2);
+    private boolean isJd() { return JD_PKG.equals(pkg()); }
+
+    private Pos findInRect(List<Item> bs, int xMin, int xMax, int yMin, int yMax, String kw) {
+        for (Item b : bs) {
+            if (!b.valid()) continue;
+            double cx = b.cx(), cy = b.cy();
+            if (cx >= xMin && cx <= xMax && cy >= yMin && cy <= yMax && b.label.contains(kw)) {
+                return new Pos(cx, cy);
+            }
         }
-        return has(ocr(), "秒送");
+        return null;
+    }
+
+    private boolean onJdHome() {
+        if (!isJd()) return false;
+        // 只认顶部频道栏的「秒送」（y<320）；「我的」页里也有「22张秒送」角标，不能误判成首页
+        return findInRect(ocr(), 300, 650, 150, 320, "秒送") != null
+                || findInRect(uiNodes(), 300, 650, 150, 320, "秒送") != null;
+    }
+
+    private boolean openHome() {
+        restartPkg(JD_PKG, 6.0);
+        for (int i = 0; i < 6; i++) {
+            checkStop();
+            if (onJdHome()) return true;
+            if (!isJd()) {
+                ensurePkgForeground(JD_PKG, 1, 4.5);
+            } else {
+                // 京东冷重启常恢复旧任务栈（如京豆页），需逐级返回到首页
+                back();
+                sleep(1.0);
+            }
+        }
+        return onJdHome();
     }
 
     private boolean enterMiaosha() {
         for (int i = 0; i < 3; i++) {
             checkStop();
-            Pos pos = null;
-            for (Item it : uiNodes()) {
-                if ("秒杀".equals(it.desc.trim()) || "秒杀".equals(it.text.trim())) {
-                    pos = new Pos(it.cx(), it.cy());
-                    break;
+            if (!isJd() && !ensurePkgForeground(JD_PKG, 2, 5.0)) continue;
+            Pos pos = findText(uiNodes(), "秒杀", false);
+            if (pos == null) {
+                StringBuilder dbg = new StringBuilder();
+                for (Item it : uiNodes()) {
+                    if (it.label.contains("秒杀") || it.label.contains("秒送") || it.label.contains("特价")) {
+                        if (dbg.length() > 0) dbg.append(" | ");
+                        dbg.append(it.label).append("@").append((int) it.cx()).append(",").append((int) it.cy());
+                    }
                 }
+                if (i == 0) android.util.Log.i("JdAutoBot", "【秒杀京豆】首页入口候选: " + dbg);
+                pos = findText(ocr(), "秒杀", false);
             }
             if (pos != null) {
                 tapV(pos.x, pos.y);
@@ -82,6 +110,15 @@ public class JdMiaoshaBot extends BaseTaskBot {
             tapV(115, 650);
             sleep(5);
             if (has(ocr(), "京东秒杀")) return true;
+            // 首页下滑寻找「京东秒杀」楼层
+            swipeVertical(2100, 900, 450, 1.0);
+            Pos p2 = findText(ocr(), "京东秒杀", false);
+            if (p2 == null) p2 = findText(uiNodes(), "京东秒杀", false);
+            if (p2 != null) {
+                tapV(p2.x, p2.y);
+                sleep(5);
+                if (has(ocr(), "京东秒杀")) return true;
+            }
         }
         return false;
     }
@@ -89,6 +126,7 @@ public class JdMiaoshaBot extends BaseTaskBot {
     private boolean enterBeanCard() {
         for (int i = 0; i < 3; i++) {
             checkStop();
+            if (!isJd() && !ensurePkgForeground(JD_PKG, 2, 5.0)) continue;
             List<Item> bs = ocr();
             Pos p = findText(bs, "赚更多京豆", false);
             if (p != null) { tapV(p.x, p.y); sleep(5); break; }
@@ -98,7 +136,7 @@ public class JdMiaoshaBot extends BaseTaskBot {
         for (int i = 0; i < 5; i++) {
             checkStop();
             List<Item> bs = ocr();
-            if (has(bs, "做任务解锁京豆刮卡") && !panelRows(bs).isEmpty()) return true;
+            if (onTaskCard(bs) && !panelRows(bs).isEmpty()) return true;
             Pos p = findText(bs, "全部任务", true);
             if (p != null) {
                 tapV(p.x, p.y);
@@ -111,18 +149,82 @@ public class JdMiaoshaBot extends BaseTaskBot {
     }
 
     private boolean onTaskCard(List<Item> bs) {
-        return has(bs, "做任务解锁京豆刮卡");
+        return has(bs, "做任务解锁京豆刮卡") || has(bs, "做任务解锁刮卡") || has(bs, "刮卡次数");
+    }
+
+    /** 京东首页已无「秒杀」频道入口时的兜底：从底部「我的」→「京豆」进入同一张赚京豆任务卡。 */
+    private boolean gotoBeanPage() {
+        for (int i = 0; i < 8; i++) {
+            checkStop();
+            if (!isJd()) {
+                if (!ensurePkgForeground(JD_PKG, 1, 4.5)) continue;
+                sleep(1.0);
+            }
+            if (onTaskCard(ocr())) return true;
+            Pos me = null;
+            for (Item it : uiNodes()) {
+                if (it.valid() && it.cy() > VH * 0.85
+                        && ("我的".equals(it.label.trim()) || it.label.contains("个人中心"))) {
+                    me = new Pos(it.cx(), it.cy());
+                    break;
+                }
+            }
+            if (me == null) {
+                for (Item it : ocr()) {
+                    if (it.valid() && it.cy() > VH * 0.85 && it.label.contains("我的")) {
+                        me = new Pos(it.cx(), it.cy());
+                        break;
+                    }
+                }
+            }
+            if (me != null) {
+                tapV(me.x, me.y);
+                sleep(2.0);
+                List<Item> after = ocr();
+                after.addAll(uiNodes());
+                boolean tapped = false;
+                for (Item it : after) {
+                    if (it.valid() && it.label.contains("京豆")
+                            && it.cy() > VH * 0.1 && it.cy() < VH * 0.45) {
+                        tapV(it.cx(), it.cy());
+                        sleep(2.0);
+                        tapped = true;
+                        if (onTaskCard(ocr())) return true;
+                        break;
+                    }
+                }
+                if (!tapped) {
+                    status("【秒杀京豆】按我的页固定坐标进入京豆…");
+                    tapV(334, 642);
+                    sleep(2.5);
+                    if (onTaskCard(ocr())) return true;
+                }
+            }
+            back();
+            sleep(1.0);
+        }
+        return false;
     }
 
     private boolean restoreCard() {
         for (int i = 0; i < 7; i++) {
             checkStop();
+            if (!isJd()) {
+                // 外部浏览跳转后不在京东时优先拉回京东，避免在第三方应用里连按返回乱走
+                if (ensurePkgForeground(JD_PKG, 1, 4.5)) {
+                    sleep(1.5);
+                    if (onTaskCard(ocr())) return true;
+                }
+                continue;
+            }
             if (onTaskCard(ocr())) return true;
             back();
             sleep(1.0);
         }
-        if (onTaskCard(ocr())) return true;
-        return openHome() && enterMiaosha() && enterBeanCard();
+        if (isJd() && onTaskCard(ocr())) return true;
+        if (!openHome()) return false;
+        if (enterMiaosha() && enterBeanCard()) return true;
+        return gotoBeanPage();
     }
 
     private List<Row> panelRows(List<Item> bs) {
@@ -166,13 +268,18 @@ public class JdMiaoshaBot extends BaseTaskBot {
         if (isSecurityCheck()) { status("【秒杀京豆】遇到京东安全验证，请先手动完成验证"); return 2; }
         status("【秒杀京豆】进入秒杀 - 赚更多京豆任务卡…");
         if (!openHome()) { status("【秒杀京豆】无法回到京东首页，跳过本段"); return 1; }
-        if (!enterMiaosha()) { status("【秒杀京豆】无法进入京东秒杀页，跳过本段"); return 1; }
-        if (!enterBeanCard()) { status("【秒杀京豆】无法进入赚京豆任务卡，跳过本段"); return 1; }
+        boolean cardReady = enterMiaosha() && enterBeanCard();
+        if (!cardReady) {
+            status("【秒杀京豆】秒杀入口不可用，改从京豆页进入任务卡（安全边界不变）…");
+            cardReady = gotoBeanPage();
+        }
+        if (!cardReady) { status("【秒杀京豆】无法进入赚京豆任务卡，跳过本段"); return 1; }
         status("【秒杀京豆】已进入任务卡，开始处理");
 
         Set<String> doneNames = new HashSet<>();
         for (int rnd = 0; rnd < maxRounds; rnd++) {
             checkStop();
+            if (!isJd() && !restoreCard()) { status("【秒杀京豆】不在京东且恢复任务卡失败，结束本段"); return 1; }
             if (isSecurityCheck()) { status("【秒杀京豆】遇到京东安全验证，停止本段"); return 2; }
             List<Row> todo = todoFrom(panelRows(ocr()), doneNames);
             if (todo.isEmpty()) {

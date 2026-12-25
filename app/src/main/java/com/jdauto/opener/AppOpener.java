@@ -128,6 +128,45 @@ public class AppOpener {
         }
     }
 
+    /**
+     * 通过前台透明跳板 Activity 拉起第三方应用。
+     * 无障碍服务在后台直接 startActivity 拉起外部 App 容易被澎湃「后台弹出界面」限制拦截；
+     * 改为先拉起自家透明 Activity（系统始终允许），由前台 Activity 去拉起目标 App。
+     */
+    private static final java.util.Map<String, Long> LAST_PROXY_LAUNCH = new java.util.HashMap<>();
+
+    public static boolean launchPkgViaProxy(Context ctx, String pkg) {
+        return launchPkgViaProxy(ctx, pkg, false);
+    }
+
+    public static synchronized boolean launchPkgViaProxy(Context ctx, String pkg, boolean cleanTask) {
+        long now = System.currentTimeMillis();
+        String key = pkg + (cleanTask ? ":clean" : "");
+        Long last = LAST_PROXY_LAUNCH.get(key);
+        // 同一目标应用 4 秒内只拉起一次，避免上层寻路循环连续拉起导致任务栈反复闪切
+        if (last != null && now - last < 4000) return true;
+        LAST_PROXY_LAUNCH.put(key, now);
+        try {
+            Intent proxy = new Intent(ctx, LaunchPkgActivity.class);
+            proxy.putExtra("launch_pkg", pkg);
+            proxy.putExtra("launch_clean", cleanTask);
+            // 强制每次新建独立任务与全新实例（result=0），避免 moveTaskToFront(102) 复用窗口拿不到前台启动豁免
+            proxy.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            ctx.startActivity(proxy);
+            return true;
+        } catch (Exception e) {
+            try {
+                Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(launch);
+                    return true;
+                }
+            } catch (Exception ignored) {}
+            return false;
+        }
+    }
+
     public static void toast(Context c, String msg) {
         Toast.makeText(c, msg, Toast.LENGTH_LONG).show();
     }

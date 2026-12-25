@@ -38,8 +38,32 @@ public class BotRunnerActivity extends Activity {
         } catch (Exception ignored) {
         }
 
+        String launchPkg = getIntent() != null ? getIntent().getStringExtra("launch_pkg") : null;
+        if (launchPkg != null && !launchPkg.trim().isEmpty()) {
+            final String targetPkg = launchPkg.trim();
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                try {
+                    android.content.Intent launch = getPackageManager().getLaunchIntentForPackage(targetPkg);
+                    if (launch != null) {
+                        launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(launch);
+                    }
+                } catch (Exception ignored) {}
+                finish();
+                overridePendingTransition(0, 0);
+            }, 120);
+            return;
+        }
+
         String job = getIntent() != null ? getIntent().getStringExtra("job") : null;
         final String finalJob = (job == null || job.trim().isEmpty()) ? "all" : job.trim();
+        if ("stop".equals(finalJob)) {
+            JdAccessibilityService svc = JdAccessibilityService.instance;
+            if (svc != null) svc.stopAnyBot();
+            finish();
+            overridePendingTransition(0, 0);
+            return;
+        }
 
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             JdAccessibilityService svc = JdAccessibilityService.instance;
