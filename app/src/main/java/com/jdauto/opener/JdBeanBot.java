@@ -108,6 +108,7 @@ public class JdBeanBot extends BaseTaskBot {
 
     private boolean navigateToBean() {
         if (!pkg().contains(JD_PKG)) return false;
+        dismissCouponRetention();
         List<Item> nodes = sense();
         Pos me = null;
         for (Item it : nodes) {
@@ -143,6 +144,15 @@ public class JdBeanBot extends BaseTaskBot {
         return isBeanPage();
     }
 
+    /** 京东在前台时 killBackgroundProcesses 杀不掉旧任务栈；用 CLEAR_TASK 清栈回到干净首页。 */
+    private void cleanJdTaskHome() {
+        home();
+        sleep(1.0);
+        launchPkgClean(JD_PKG);
+        sleep(5.5);
+        dismissCouponRetention();
+    }
+
     private boolean backToBean(int maxSteps) {
         checkSecurity();
         if (isBeanPage()) { closePopups(); return true; }
@@ -150,6 +160,10 @@ public class JdBeanBot extends BaseTaskBot {
             checkStop();
             if (!pkg().contains(JD_PKG) && !ensureJd()) continue;
             checkSecurity();
+            if (dismissCouponRetention()) {
+                if (isBeanPage()) { closePopups(); return true; }
+                continue;
+            }
             if (isGamePage()) {
                 Pos pos = null;
                 for (Item it : uiNodes()) {
@@ -175,11 +189,18 @@ public class JdBeanBot extends BaseTaskBot {
             back();
             sleep(1.0);
         }
-        status("多次未回到京豆页，重启京东重新进入…");
-        restartPkg(JD_PKG, 5.0);
-        sleep(1.5);
-        navigateToBean();
-        closePopups();
+        status("多次未回到京豆页，清任务栈回干净首页重进（不杀进程）…");
+        for (int retry = 0; retry < 2; retry++) {
+            cleanJdTaskHome();
+            closePopups();
+            if (isBeanPage()) return true;
+            for (int k = 0; k < 3; k++) {
+                if (navigateToBean()) { closePopups(); return true; }
+                dismissCouponRetention();
+                back();
+                sleep(1.0);
+            }
+        }
         return isBeanPage();
     }
 

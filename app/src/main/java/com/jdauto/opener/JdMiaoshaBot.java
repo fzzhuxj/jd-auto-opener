@@ -71,17 +71,30 @@ public class JdMiaoshaBot extends BaseTaskBot {
     }
 
     private boolean openHome() {
-        restartPkg(JD_PKG, 6.0);
-        for (int i = 0; i < 6; i++) {
+        if (!isJd()) ensurePkgForeground(JD_PKG, 2, 5.0);
+        for (int i = 0; i < 8; i++) {
             checkStop();
+            if (dismissCouponRetention()) continue;
             if (onJdHome()) return true;
             if (!isJd()) {
                 ensurePkgForeground(JD_PKG, 1, 4.5);
             } else {
-                // 京东冷重启常恢复旧任务栈（如京豆页），需逐级返回到首页
                 back();
                 sleep(1.0);
             }
+        }
+        if (onJdHome()) return true;
+        // 清任务栈回干净首页（杀后台对前台京东无效，旧红包活动栈会被原样拉回）
+        home();
+        sleep(1.0);
+        launchPkgClean(JD_PKG);
+        sleep(5.5);
+        for (int i = 0; i < 6; i++) {
+            checkStop();
+            if (dismissCouponRetention()) continue;
+            if (onJdHome()) return true;
+            if (!isJd()) ensurePkgForeground(JD_PKG, 1, 4.5);
+            else { back(); sleep(1.0); }
         }
         return onJdHome();
     }
@@ -90,7 +103,15 @@ public class JdMiaoshaBot extends BaseTaskBot {
         for (int i = 0; i < 3; i++) {
             checkStop();
             if (!isJd() && !ensurePkgForeground(JD_PKG, 2, 5.0)) continue;
-            Pos pos = findText(uiNodes(), "秒杀", false);
+            dismissCouponRetention();
+            Pos pos = null;
+            for (Item it : uiNodes()) {
+                // 只取展开态正常位置的「秒杀」图标文字，避开搜索框高度的假坐标
+                if (it.valid() && it.label.contains("秒杀") && !it.label.contains("秒送")
+                        && it.cy() >= 580 && it.cy() <= 820) {
+                    pos = new Pos(it.cx(), it.cy()); break;
+                }
+            }
             if (pos == null) {
                 StringBuilder dbg = new StringBuilder();
                 for (Item it : uiNodes()) {
@@ -100,16 +121,18 @@ public class JdMiaoshaBot extends BaseTaskBot {
                     }
                 }
                 if (i == 0) android.util.Log.i("JdAutoBot", "【秒杀京豆】首页入口候选: " + dbg);
-                pos = findText(ocr(), "秒杀", false);
+                for (Item it : ocr()) {
+                    if (it.label.contains("秒杀") && !it.label.contains("秒送")
+                            && it.cy() >= 580 && it.cy() <= 820) {
+                        pos = new Pos(it.cx(), it.cy()); break;
+                    }
+                }
             }
             if (pos != null) {
                 tapV(pos.x, pos.y);
                 sleep(5);
-                if (has(ocr(), "京东秒杀")) return true;
+                if (has(ocr(), "京东秒杀") || findText(ocr(), "赚更多京豆", false) != null) return true;
             }
-            tapV(115, 650);
-            sleep(5);
-            if (has(ocr(), "京东秒杀")) return true;
             // 首页下滑寻找「京东秒杀」楼层
             swipeVertical(2100, 900, 450, 1.0);
             Pos p2 = findText(ocr(), "京东秒杀", false);
@@ -127,6 +150,7 @@ public class JdMiaoshaBot extends BaseTaskBot {
         for (int i = 0; i < 3; i++) {
             checkStop();
             if (!isJd() && !ensurePkgForeground(JD_PKG, 2, 5.0)) continue;
+            dismissCouponRetention();
             List<Item> bs = ocr();
             Pos p = findText(bs, "赚更多京豆", false);
             if (p != null) { tapV(p.x, p.y); sleep(5); break; }
@@ -217,6 +241,7 @@ public class JdMiaoshaBot extends BaseTaskBot {
                 }
                 continue;
             }
+            if (dismissCouponRetention()) continue;
             if (onTaskCard(ocr())) return true;
             back();
             sleep(1.0);

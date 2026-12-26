@@ -279,6 +279,40 @@ public abstract class BaseTaskBot {
         senseCache = null;
     }
 
+    /** 京东顶部频道栏切到「特价」等页签时仍有「秒送」字样但无图标宫格，需点回顶部「首页」页签（非底部导航）。 */
+    protected boolean tapJdTopHomeTab() {
+        for (Item n : uiNodes()) {
+            if (n.valid() && "首页".equals(n.label.trim()) && n.cx() > 170 && n.cx() < 400 && n.cy() > 150 && n.cy() < 300) {
+                tapV(n.cx(), n.cy());
+                sleep(1.2);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 外部活动页按返回时常弹出「放弃优惠 / 继续逛逛」挽留弹窗吞掉返回键；优先点「放弃优惠」。 */
+    protected boolean dismissCouponRetention() {
+        for (Item n : uiNodes()) {
+            if (!n.valid()) continue;
+            String t = n.label.replace(" ", "").trim();
+            if (t.contains("放弃优") && t.length() <= 8 && n.cy() > 800) {
+                tapV(n.cx(), n.cy());
+                sleep(1.2);
+                return true;
+            }
+        }
+        for (Item o : ocr()) {
+            String t = o.label.replace(" ", "").trim();
+            if (t.contains("放弃优") && t.length() <= 8 && o.cy() > 800) {
+                tapV(o.cx(), o.cy());
+                sleep(1.2);
+                return true;
+            }
+        }
+        return false;
+    }
+
     protected Bitmap shotScaled() {
         checkStop();
         Bitmap raw = svc.takeScreenshotSync();
