@@ -105,8 +105,6 @@ public class AlipayManorDrawBot extends BaseTaskBot {
                 sleep(1.0);
                 continue;
             }
-            if (findText(uiNodes(), 900, 1280, 600, 1100, "蚂蚁庄园") != null) return true;
-            if (findText(ocr(), 900, 1280, 600, 1100, "蚂蚁庄园") != null) return true;
             if (onAlipayHome()) return true;
             back();
             sleep(1.2);
@@ -127,12 +125,12 @@ public class AlipayManorDrawBot extends BaseTaskBot {
     private boolean enterManor() {
         if (!isAlipay() && !ensureAlipay()) return false;
         if (!toAlipayHome()) return false;
-        Item b = findText(ocr(), 900, 1280, 600, 1100, "蚂蚁庄园");
-        if (b == null) b = findText(uiNodes(), 900, 1280, 600, 1100, "蚂蚁庄园");
+        // 首页宫格随顶部活动横幅高度上下浮动，放宽搜索范围并优先读原生节点
+        Item b = findText(uiNodes(), 900, 1280, 600, 1750, "蚂蚁庄园");
+        if (b == null) b = findText(ocr(), 900, 1280, 600, 1750, "蚂蚁庄园");
         if (b != null) {
-            tapV(b.cx(), b.cy() - 70);
+            tapV(b.cx(), b.cy() - 60);
         } else if (onAlipayHome()) {
-            // 首页原生节点与识图都漏识时的固定入口兜底（真机 K80 Ultra 右上角蚂蚁庄园图标）
             status("【庄园抽抽乐】按首页固定坐标进入蚂蚁庄园…");
             tapV(1132, 769);
         } else {

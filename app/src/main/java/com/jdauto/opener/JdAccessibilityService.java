@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.Toast;
 
 /**
@@ -373,6 +374,31 @@ public class JdAccessibilityService extends AccessibilityService {
 
     public AccessibilityNodeInfo rootNode() {
         return getRootInActiveWindow();
+    }
+
+    /** 支付宝森林寻宝等 H5 活动常挂在独立浮层窗口，getRootInActiveWindow() 读不到，需要合并所有应用窗口 */
+    public java.util.List<AccessibilityNodeInfo> allWindowRoots() {
+        java.util.List<AccessibilityNodeInfo> roots = new java.util.ArrayList<>();
+        AccessibilityNodeInfo active = getRootInActiveWindow();
+        if (active != null) roots.add(active);
+        try {
+            java.util.List<AccessibilityWindowInfo> wins = getWindows();
+            if (wins != null) {
+                for (AccessibilityWindowInfo w : wins) {
+                    if (w == null) continue;
+                    int type = w.getType();
+                    if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+                    AccessibilityNodeInfo r = w.getRoot();
+                    if (r == null) continue;
+                    boolean dup = false;
+                    for (AccessibilityNodeInfo old : roots) {
+                        if (old == r) { dup = true; break; }
+                    }
+                    if (!dup) roots.add(r);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return roots;
     }
 
     @Override
