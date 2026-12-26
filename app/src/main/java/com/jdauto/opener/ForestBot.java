@@ -1166,49 +1166,88 @@ public class ForestBot {
     }
 
     private static final String[] LOTTERY_BTN_KW = {
-            "签到", "去逛逛", "去逛", "马上玩", "去完成", "去领取", "去参与", "去看看", "去抽奖"
+            "签到", "去逛逛", "去逛", "马上玩", "去完成", "去参与", "去看看", "去兑换"
     };
 
+    /** 寻宝页按钮驱动的任务发现：不再依赖过窄的标题白名单，扫右侧任务区动作按钮再向左同行找标题 */
     private N[] lotteryFindTaskOcr(Set<String> skipKeys) {
         List<OcrEngine.Line> lines = lotteryOcrLines();
         if (lines.isEmpty()) return null;
         List<OcrEngine.Line> sorted = new ArrayList<>(lines);
         sorted.sort((a, b) -> Integer.compare(a.y1, b.y1));
-        for (OcrEngine.Line t : sorted) {
-            if (t.cy() < 600 || t.cy() > 2720) continue;
-            String ts = t.text;
-            if (ts.contains("已签到") || ts.contains("已领取") || ts.contains("已完成") || ts.contains("今日完成")) continue;
-            // 排除卡片副标题（如「浏览市集15s,可得1次机会」），避免与主标题重复匹配同一个按钮
-            if (ts.contains("次机会") || ts.contains("可得")) continue;
+        for (OcrEngine.Line b : sorted) {
+            double cx = b.cx(), cy = b.cy();
+            // 任务卡片按钮均在右侧 x>880、y 1900~2700 区间，避开上方「立即抽奖/一键连抽」抽奖区
+            if (cx < 880 || cy < 1900 || cy > 2700) continue;
+            String bs = b.text.trim();
+            if (!lotteryIsActionBtn(bs)) continue;
+            // 先简单排除常见误读/非动作词
+            if (bs.contains("已") || bs.contains("中") || bs.contains("得") && bs.length() > 4) continue;
+            OcrEngine.Line titleLine = lotteryMatchRowTitle(sorted, b);
+            String ts = titleLine != null ? titleLine.text.trim() : bs;
+            // 用户明确不做今日头条；也不碰下单/购买/充值类
+            if (ts.contains("今日头条") || bs.contains("今日头条")) continue;
+            if (ts.contains("下单") || ts.contains("购买") || ts.contains("充值") || ts.contains("支付")) continue;
             String ck = cleanTitleKey(ts);
-            if (skipKeys != null && !ck.isEmpty() && skipKeys.contains(ck)) continue;
-            boolean skip = false;
-            for (String s : SKIP_KW) if (ts.contains(s)) { skip = true; break; }
-            if (skip) continue;
-            boolean hit = false;
-            for (String k : TASK_KW) if (ts.contains(k)) { hit = true; break; }
-            if (!hit || ts.contains("完成")) continue;
-            // 按钮在任务标题右侧同一行（约 x=1040），垂直偏差不超过 120
-            OcrEngine.Line best = null;
-            double bestD = 1e9;
-            for (OcrEngine.Line b : sorted) {
-                if (b == t || b.cx() < t.cx() + 180) continue;
-                if (b.text.contains("已") || b.text.length() > 6) continue;
-                double dy = Math.abs(b.cy() - t.cy());
-                if (dy > 120) continue;
-                boolean btnHit = false;
-                for (String k : LOTTERY_BTN_KW) if (b.text.contains(k)) { btnHit = true; break; }
-                if (!btnHit) continue;
-                if (dy < bestD) { bestD = dy; best = b; }
-            }
-            if (best != null) {
-                return new N[]{
-                        new N(ts, t.cx(), t.cy(), false),
-                        new N(best.text, best.cx(), best.cy(), true)
-                };
-            }
+            if (ck.length() < 2) ck = cleanTitleKey(bs);
+            if (skipKeys != null && lotteryKeySkipped(skipKeys, ck)) continue;
+            return new N[]{
+                    new N(ts, titleLine != null ? titleLine.cx() : cx - 300, titleLine != null ? titleLine.cy() : cy, false),
+                    new N(bs, cx, cy, true)
+            };
         }
         return null;
+    }
+
+    private boolean lotteryIsActionBtn(String s) {
+        if (s == null) return false;
+        s = s.trim();
+        if (s.isEmpty() || s.length() > 6) return false;
+        if (s.equals("领取") || s.equals("签到") || s.equals("去兑换")) return true;
+        for (String k : LOTTERY_BTN_KW) if (s.equals(k) || s.equals(k + ">>")) return true;
+        return false;
+    }
+
+    /** 按钮左侧同行标题：cy 略低于标题中心（标题约在 b.cy-70 ~ b.cy+18），且不是副标题说明文字 */
+    private OcrEngine.Line lotteryMatchRowTitle(List<OcrEngine.Line> sorted, OcrEngine.Line b) {
+        OcrEngine.Line best = null, fallback = null;
+        double bestScore = 1e9, fbScore = 1e9;
+        for (OcrEngine.Line t : sorted) {
+            if (t == b) continue;
+            double tcx = t.cx(), tcy = t.cy();
+            if (tcx < 170 || tcx > b.cx() - 140) continue;
+            if (tcy < b.cy() - 85 || tcy > b.cy() + 18) continue;
+            String ts = t.text.trim();
+            if (ts.length() < 3 || ts.length() > 26) continue;
+            if (lotteryIsActionBtn(ts)) continue;
+            double score = Math.abs(tcy - (b.cy() - 25)) + Math.abs(b.cx() - tcx) * 0.002;
+            if (ts.contains("次机会") || ts.contains("可得") || ts.contains("浏览") || ts.contains("抽奖机会")) {
+                // 有些主标题本身带「2次机会」（如限时游戏），作备选键避免直接退化成按钮名「马上玩」
+                if (score < fbScore && !ts.matches(".*\\d+s.*")) { fbScore = score; fallback = t; }
+                continue;
+            }
+            if (score < bestScore) { bestScore = score; best = t; }
+        }
+        return best != null ? best : fallback;
+    }
+
+    private boolean lotteryKeySkipped(Set<String> skipKeys, String key) {
+        if (key == null || key.isEmpty()) return false;
+        for (String k : skipKeys) {
+            if (k.equals(key)) return true;
+            if (Math.abs(k.length() - key.length()) <= 2 && editDistanceLe(k, key, 2)) return true;
+        }
+        return false;
+    }
+
+    private String lotteryTriedKey(Map<String, Integer> map, String title) {
+        String ct = cleanTitleKey(title);
+        if (ct.isEmpty()) ct = title;
+        if (map.containsKey(ct)) return ct;
+        for (String k : map.keySet()) {
+            if (Math.abs(k.length() - ct.length()) <= 2 && editDistanceLe(k, ct, 2)) return k;
+        }
+        return ct;
     }
 
     private N[] lotteryFindTask(Set<String> skipKeys) {
@@ -1261,47 +1300,96 @@ public class ForestBot {
         return null;
     }
 
-    /** 任务卡片是否已加载出来（H5 异步渲染较慢，刚进入时需要先等） */
+    /** 任务卡片是否已加载出来：寻宝页是 H5 画布（无障碍节点为 0），纯 OCR 判断任务区或抽奖区是否渲染 */
     private boolean lotteryTaskAreaReady() {
-        String s = joinedTexts();
-        if (s.contains("每日签到") || s.contains("去森林市集") || s.contains("已签到")) return true;
+        List<OcrEngine.Line> ls = lotteryOcrLines();
+        for (OcrEngine.Line l : ls) {
+            if (l.cx() > 880 && l.cy() > 1900 && l.cy() < 2710 && lotteryIsActionBtn(l.text.trim())) return true;
+        }
+        return ocrHas(ls, "立即抽奖") && (ocrHas(ls, "还有") || ocrHas(ls, "次机会"));
+    }
+
+    /** 若当前有覆盖弹窗则点一次关闭并返回 true；绝不点单抽页「收下奖励」（那会直接退出寻宝回外层奖励弹窗） */
+    private boolean lotteryDismissOnce(List<OcrEngine.Line> ls) {
+        OcrEngine.Line contBtn = null, shouxia = null, closeMark = null, smallBtn = null;
+        for (OcrEngine.Line l : ls) {
+            String s = l.text.trim();
+            if (s.contains("做任务继续抽") || s.contains("务继续抽")) contBtn = l;
+            if (s.equals("收下奖励") || s.equals("继续抽奖")) {
+                if (s.equals("收下奖励")) shouxia = l;
+            }
+            if ((s.equals("×") || s.equals("✕") || s.equals("X") || s.equals("x") || s.equals("关"))
+                    && l.cx() > 400 && l.cx() < 880 && l.cy() > 2100) closeMark = l;
+            if ((s.equals("开心收下") || s.equals("知道了")) && l.cx() > 250 && l.cx() < 1030 && l.cy() > 1000) smallBtn = l;
+        }
+        boolean drawResult = contBtn != null || ocrHas(ls, "恭喜抽中")
+                || (shouxia != null && ocrHas(ls, "继续抽奖"));
+        if (drawResult) {
+            if (closeMark != null) tapV(closeMark.cx(), closeMark.cy());
+            else if (contBtn != null) tapV(contBtn.cx(), contBtn.cy() + 292);
+            else if (shouxia != null) {
+                double yx = shouxia.cy() + 385;
+                tapV(640, Math.max(2300, Math.min(2560, yx)));
+            } else tapV(640, 2523);
+            status("森林寻宝：关闭「恭喜抽中」结算弹窗（点关闭叉）");
+            sleep(1800);
+            return true;
+        }
+        if (smallBtn != null) {
+            tapV(smallBtn.cx(), smallBtn.cy());
+            sleep(1400);
+            return true;
+        }
         return false;
     }
 
+    /** 统一用屏幕 OCR 关掉寻宝页常见覆盖弹窗（「恭喜抽中」两种结算页、开心收下/知道了） */
+    private List<OcrEngine.Line> lotteryCloseOverlays() {
+        List<OcrEngine.Line> ls = lotteryOcrLines();
+        for (int k = 0; k < 3; k++) {
+            if (!lotteryDismissOnce(ls)) return ls;
+            ls = lotteryOcrLines();
+        }
+        return ls;
+    }
+
     private boolean lotteryClaim() {
-        // 只按 OCR 屏幕坐标点「领取」：节点树里「去领取」常混进来且 H5 按钮 bounds 是假坐标
+        // 只按 OCR 屏幕坐标点任务区右侧的「领取」：避开顶部入口与「去领取」
         for (OcrEngine.Line l : lotteryOcrLines()) {
             String s = l.text.trim();
-            if ((s.equals("领取") || s.equals("领奖励") || s.equals("可领取") || (s.startsWith("领取") && s.length() <= 5))
-                    && l.cx() > 700 && l.cy() > 600) {
+            if ((s.equals("领取") || (s.startsWith("领取") && s.length() <= 4))
+                    && l.cx() > 880 && l.cy() > 1900 && l.cy() < 2710) {
+                status("森林寻宝：领取已完成任务奖励「领取」");
                 tapV(l.cx(), l.cy());
                 sleep(1800);
-                for (OcrEngine.Line b : lotteryOcrLines()) {
-                    String bs = b.text.trim();
-                    if ((bs.equals("开心收下") || bs.equals("收下奖励") || bs.equals("知道了")) && b.cx() < 1100) {
-                        tapV(b.cx(), b.cy());
-                        sleep(1200);
-                        break;
-                    }
-                }
+                lotteryCloseOverlays();
                 return true;
             }
         }
         return false;
     }
 
-    private boolean lotteryGuessPopup() {
-        String h = joinedTexts();
-        return h.contains("哪个商品价格") || h.contains("猜价格");
+    private boolean lotteryGuessPopup(List<OcrEngine.Line> ls) {
+        StringBuilder sb = new StringBuilder();
+        for (OcrEngine.Line l : ls) sb.append(l.text).append(' ');
+        String s = sb.toString();
+        return s.contains("哪个商品价格") || s.contains("猜价格") || s.contains("最接近");
     }
 
     private void lotteryCloseGuessPopup() {
-        tapV(1129, 645);
-        sleep(1000);
-        if (lotteryGuessPopup()) {
-            tapV(640, 2420);
-            sleep(1000);
+        List<OcrEngine.Line> ls = lotteryOcrLines();
+        // 优先点弹窗底部文字「放弃奖励」（只放弃猜价小游戏，不影响浏览15s得抽奖机会）
+        for (OcrEngine.Line l : ls) {
+            if (l.text.contains("放弃") && l.cy() > 1900) {
+                tapV(l.cx(), l.cy());
+                sleep(1500);
+                List<OcrEngine.Line> after = lotteryOcrLines();
+                if (!lotteryGuessPopup(after)) return;
+            }
         }
+        // 兜底点弹窗右上角关闭叉
+        tapV(1114, 713);
+        sleep(1200);
     }
 
     private void lotteryMarketFlow(double ax, double ay) {
@@ -1312,32 +1400,83 @@ public class ForestBot {
             status("森林寻宝：点击后未进入市集页，跳过本次");
             return;
         }
-        long deadline = System.currentTimeMillis() + 20_000;
+        status("森林寻宝：进入森林市集浏览（自动处理猜价格弹窗）…");
+        long deadline = System.currentTimeMillis() + 25_000;
         int couponTries = 0;
         while (System.currentTimeMillis() < deadline) {
             checkStop();
-            if (lotteryGuessPopup()) lotteryCloseGuessPopup();
-            StringBuilder all = new StringBuilder();
             List<OcrEngine.Line> ls = lotteryOcrLines();
-            for (OcrEngine.Line l : ls) all.append(l.text);
-            boolean couponClicked = false;
-            if (couponTries < 3 && all.toString().contains("开心收下")) {
-                for (OcrEngine.Line l : ls) {
-                    if (l.text.contains("开心收下")) { tapV(l.cx(), l.cy()); sleep(1800); couponTries++; couponClicked = true; break; }
-                }
+            if (lotteryGuessPopup(ls)) {
+                status("森林寻宝：识别到「猜价格」弹窗，点放弃奖励关闭");
+                lotteryCloseGuessPopup();
+                continue;
             }
-            if (couponClicked) continue;
-            if (all.toString().contains("已完成") || all.toString().contains("可领奖励")) break;
+            StringBuilder all = new StringBuilder();
+            for (OcrEngine.Line l : ls) all.append(l.text);
+            String joined = all.toString();
+            if (couponTries < 3 && (joined.contains("开心收下") || joined.contains("收下奖励"))) {
+                for (OcrEngine.Line l : ls) {
+                    if (l.text.contains("开心收下") || l.text.contains("收下奖励")) {
+                        tapV(l.cx(), l.cy()); sleep(1500); couponTries++; break;
+                    }
+                }
+                continue;
+            }
             // 用能真正滚动商品流的大行程慢滑，模拟手动浏览
-            swipeV(640, 2200, 640, 950, 650);
-            sleep(2800);
+            swipeV(640, 2150, 640, 1000, 750);
+            sleep(2400);
         }
-        // 最多退 3 次回到抽奖页
-        for (int i = 0; i < 3 && !lotteryPageReady(); i++) {
+        // 最多退 4 次回到抽奖页
+        for (int i = 0; i < 4 && !lotteryPageReady(); i++) {
             back();
-            sleep(2000);
+            sleep(1800);
             if (onRewardPopup()) { lotteryEnter(null, null); break; }
         }
+        lotteryCloseOverlays();
+        lotteryClaim();
+    }
+
+    /** 通用浏览类任务（庄园公益、日历礼盒、花园世界、逛逛等）：进入后滑动停留约 22~28 秒再返回抽奖页 */
+    private void lotteryBrowseFlow(double ax, double ay, String title) {
+        tapV(ax, ay);
+        sleep(3000);
+        if (lotteryPageReady() && ALIPAY_PKG.equals(pkg())) {
+            status("森林寻宝：点击「" + title + "」后未离开抽奖页，跳过本次");
+            return;
+        }
+        int dwellSec = (title.contains("花园") || title.contains("30s") || title.contains("游戏")) ? 28 : 22;
+        long deadline = System.currentTimeMillis() + dwellSec * 1000L;
+        while (System.currentTimeMillis() < deadline) {
+            checkStop();
+            List<OcrEngine.Line> ls = lotteryOcrLines();
+            if (lotteryGuessPopup(ls)) { lotteryCloseGuessPopup(); continue; }
+            StringBuilder sb = new StringBuilder();
+            for (OcrEngine.Line l : ls) sb.append(l.text);
+            String j = sb.toString();
+            boolean clicked = false;
+            for (OcrEngine.Line l : ls) {
+                String s = l.text.trim();
+                if ((s.equals("开心收下") || s.equals("收下奖励") || s.equals("知道了")) && l.cy() > 900) {
+                    tapV(l.cx(), l.cy()); sleep(1200); clicked = true; break;
+                }
+            }
+            if (clicked) continue;
+            if (j.contains("奖励已到账") || j.contains("浏览完成") || j.contains("任务已完成")) break;
+            swipeV(640, 2050, 640, 1150, 650);
+            sleep(2300);
+        }
+        // 先退回支付宝：外部 App 或 H5 最多按 5 次返回，回不去则清栈恢复
+        for (int i = 0; i < 5; i++) {
+            checkStop();
+            if (ALIPAY_PKG.equals(pkg()) && lotteryPageReady()) break;
+            if (onRewardPopup()) { lotteryEnter(null, null); break; }
+            back();
+            sleep(1700);
+        }
+        if (!lotteryPageReady()) {
+            lotteryRecoverPage();
+        }
+        lotteryCloseOverlays();
         lotteryClaim();
     }
 
@@ -1359,20 +1498,30 @@ public class ForestBot {
     }
 
     private void lotteryDraw() {
-        int draws = 0, blindDraws = 0;
-        for (int i = 0; i < 40 && draws < 20; i++) {
+        int draws = 0, blindDraws = 0, recoveries = 0;
+        // 任务阶段可能下滑过任务列表，先轻拉两下回顶部让「还有X次机会 / 立即抽奖」完整露出
+        for (int t = 0; t < 2; t++) {
+            swipeV(VW / 2.0, 1050, VW / 2.0, 1620, 400);
+            sleep(500);
+        }
+        for (int i = 0; i < 30 && draws < 20; i++) {
             checkStop();
-            List<OcrEngine.Line> ls = lotteryOcrLines(); // 同时刷新 curImg
+            List<OcrEngine.Line> ls = lotteryOcrLines();
+            if (lotteryDismissOnce(ls)) continue;
 
-            // 结算页优先点「收下奖励/开心收下」，领完再看剩余次数
-            OcrEngine.Line closeBtn = null;
-            for (OcrEngine.Line l : ls) {
-                String s = l.text;
-                if (s.contains("收下奖励") || s.contains("开心收下")) { closeBtn = l; break; }
-            }
-            if (closeBtn != null) {
-                tapV(closeBtn.cx(), closeBtn.cy());
-                sleep(2200);
+            if (!ocrHas(ls, "立即抽奖") && !lotteryPageReady()) {
+                if (recoveries >= 3) {
+                    status("森林寻宝：多次未能回到寻宝抽奖主页，安全结束抽奖");
+                    break;
+                }
+                recoveries++;
+                status("森林寻宝：抽奖前页面偏离寻宝主页，正在恢复（第" + recoveries + "次）");
+                if (onRewardPopup()) lotteryEnter(null, null);
+                else {
+                    back();
+                    sleep(1600);
+                    if (!lotteryPageReady()) lotteryRecoverPage();
+                }
                 continue;
             }
 
@@ -1388,28 +1537,26 @@ public class ForestBot {
 
             OcrEngine.Line drawBtn = null;
             for (OcrEngine.Line l : ls) {
-                if (l.text.contains("立即抽奖")) { drawBtn = l; break; }
+                // 只认主按钮「立即抽奖」，绝不碰下方「一键连抽」胶囊开关
+                if (l.text.contains("立即抽奖") && !l.text.contains("连抽")
+                        && l.cy() > 1400 && l.cy() < 1800 && l.cx() > 350 && l.cx() < 930) {
+                    drawBtn = l; break;
+                }
             }
             if (drawBtn != null) {
                 if (chances < 0) blindDraws++;
                 draws++;
-                status("森林寻宝：点击「立即抽奖」（第 " + draws + " 次）…");
+                status("森林寻宝：点击「立即抽奖」（第 " + draws + " 轮"
+                        + (chances > 0 ? "，当前还有" + chances + "次机会" : "") + "）…");
                 tapV(drawBtn.cx(), drawBtn.cy());
-                sleep(3500);
+                sleep(4200);
                 continue;
             }
-            Hit liji = find(curImg, "btn_liji_choujiang.png", 0.80);
-            if (liji.found) {
-                if (chances < 0) blindDraws++;
-                draws++;
-                tapV(liji.x, liji.y);
-                sleep(3500);
-                continue;
-            }
-            // 找不到抽奖按钮：若机会未知也稳妥退出，绝不盲点「一键连抽」开关
-            break;
+            status("森林寻宝：未定位到「立即抽奖」按钮（剩余次数识别=" + chances + "），尝试整理弹窗后重试");
+            sleep(1200);
         }
-        status("森林寻宝抽奖结束：本轮触发抽奖 " + draws + " 次");
+        lotteryCloseOverlays();
+        status("森林寻宝抽奖结束：本轮触发抽奖 " + draws + " 轮");
     }
 
     private boolean lotteryEnter(Double clickX, Double clickY) {
@@ -1470,32 +1617,59 @@ public class ForestBot {
     }
 
     private void lotteryDoTab(String tag) {
-        // H5 任务列表异步加载慢：用屏幕文字确认识别，最多等约 20 秒
+        lotteryCloseOverlays();
+        // H5 任务区异步加载慢：以「右侧出现任务动作按钮」或「立即抽奖+次数文案」确认加载，不再死等「每日签到」
         boolean loaded = false;
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 10; i++) {
             checkStop();
             List<OcrEngine.Line> ls = lotteryOcrLines();
-            if (ocrHas(ls, "每日签到") || ocrHas(ls, "去森林市集") || ocrHas(ls, "已签到")) { loaded = true; break; }
-            if (lotteryTaskAreaReady()) { loaded = true; break; }
-            sleep(1800);
+            boolean hasRowBtn = false;
+            for (OcrEngine.Line l : ls) {
+                if (l.cx() > 880 && l.cy() > 1900 && l.cy() < 2710 && lotteryIsActionBtn(l.text.trim())) {
+                    hasRowBtn = true; break;
+                }
+            }
+            if (hasRowBtn || (ocrHas(ls, "立即抽奖") && ocrHas(ls, "次机会"))) { loaded = true; break; }
+            sleep(1600);
         }
-        status("森林寻宝任务列表" + (loaded ? "已加载" : "未确认加载，进入简短尝试"));
+        status("森林寻宝任务列表" + (loaded ? "已加载" : "未确认加载，尝试恢复后抽奖"));
         if (!loaded) {
-            // 页面未正常渲染任务区：不下滑乱翻，直接做一次安全的次数检查抽奖后返回
+            if (!lotteryPageReady()) lotteryRecoverPage();
             lotteryDraw();
             return;
         }
+
         int noTaskScreens = 0;
         Map<String, Integer> triedMap = new HashMap<>();
         Set<String> skipKeys = new HashSet<>();
-        for (int rnd = 0; rnd < 40; rnd++) {
+        long taskStart = System.currentTimeMillis();
+        for (int rnd = 0; rnd < 45 && System.currentTimeMillis() - taskStart < 7 * 60_000L; rnd++) {
             checkStop();
-            // 找任务时直接跳过已放弃项，优先点同屏下一个能做的任务，不被单个卡死任务挡住
-            N[] task = lotteryFindTask(skipKeys);
+            lotteryCloseOverlays();
+            // 不在抽奖主页时先恢复回抽奖页（防浏览返回后落在中间页或奖励弹窗）
+            if (!lotteryPageReady()) {
+                if (onRewardPopup()) {
+                    lotteryEnter(null, null);
+                } else {
+                    boolean backOk = false;
+                    for (int b = 0; b < 3; b++) {
+                        back();
+                        sleep(1500);
+                        if (lotteryPageReady()) { backOk = true; break; }
+                        if (onRewardPopup()) { lotteryEnter(null, null); backOk = lotteryPageReady(); break; }
+                    }
+                    if (!backOk && !lotteryPageReady()) lotteryRecoverPage();
+                }
+            }
+
+            // 优先把已完成可领取的「领取」领成抽奖次数
+            if (lotteryClaim()) { sleep(1000); continue; }
+
+            // 按钮驱动找下一个未跳过的任务
+            N[] task = lotteryFindTaskOcr(skipKeys);
             if (task == null) {
-                if (lotteryClaim()) { sleep(1200); continue; }
-                swipeV(VW / 2.0, VH * 0.74, VW / 2.0, VH * 0.46, 500);
-                sleep(1100);
+                swipeV(VW / 2.0, 2480, VW / 2.0, 2080, 500);
+                sleep(1200);
                 noTaskScreens++;
                 if (noTaskScreens >= 3) {
                     status("森林寻宝：连续下滑均无可做任务，结束任务阶段");
@@ -1504,54 +1678,62 @@ public class ForestBot {
                 continue;
             }
             N title = task[0], action = task[1];
-            // 按钮太靠上（贴近顶部导航栏，容易被遮挡）时，先把内容往下拖一点再重新定位
-            if (action.cy < 1350) {
-                swipeV(VW / 2.0, VH * 0.38, VW / 2.0, VH * 0.56, 450);
-                sleep(900);
+            String bs = action.t.trim();
+            String tKey = lotteryTriedKey(triedMap, title.t);
+            int limit = bs.contains("去兑换") ? 3 : 2;
+            int tc = triedMap.containsKey(tKey) ? triedMap.get(tKey) : 0;
+            if (tc >= limit) {
+                status("森林寻宝：「" + title.t + "」尝试已达上限未推进，跳过改做其它任务");
+                skipKeys.add(tKey);
+                skipKeys.add(cleanTitleKey(title.t));
                 continue;
             }
-            String baseKey = cleanTitleKey(title.t);
-            if (baseKey.isEmpty()) baseKey = title.t.replaceAll("[\\(（][^\\)）]*[\\)）]", "").trim();
-            int tc = triedMap.containsKey(baseKey) ? triedMap.get(baseKey) : 0;
-            triedMap.put(baseKey, tc + 1);
-            if (tc >= 2) {
-                status("森林寻宝：「" + baseKey + "」尝试未推进，跳过改做其它任务");
-                skipKeys.add(baseKey);
-                continue;
-            }
+            triedMap.put(tKey, tc + 1);
             noTaskScreens = 0;
-            status("森林寻宝：执行「" + title.t + "」→「" + action.t + "」@" + (int) action.cx + "," + (int) action.cy);
-            if (title.t.contains("市集") || title.t.contains("逛逛")) {
+            status("森林寻宝：执行「" + title.t + "」→「" + bs + "」@" + (int) action.cx + "," + (int) action.cy);
+
+            if (bs.equals("领取")) {
+                tapV(action.cx, action.cy);
+                sleep(1600);
+                lotteryCloseOverlays();
+            } else if (bs.contains("去兑换")) {
+                tapV(action.cx, action.cy);
+                sleep(1600);
+                // 「兑换确认」弹窗：OCR 点「确认兑换」消耗活力值换抽奖次数
+                OcrEngine.Line confirm = null;
+                for (OcrEngine.Line l : lotteryOcrLines()) {
+                    if ((l.text.contains("确认兑换") || l.text.contains("确认兑")) && l.cy() > 1100) {
+                        confirm = l; break;
+                    }
+                }
+                if (confirm != null) {
+                    tapV(confirm.cx(), confirm.cy());
+                    sleep(2000);
+                    status("森林寻宝：已点击「确认兑换」活力值换抽奖机会");
+                } else {
+                    status("森林寻宝：未出现「确认兑换」按钮，关闭兑换弹窗");
+                    tapV(640, 2048);
+                    sleep(1000);
+                }
+                lotteryCloseOverlays();
+            } else if (bs.equals("签到")) {
+                tapV(action.cx, action.cy);
+                sleep(1800);
+                lotteryCloseOverlays();
+            } else if (title.t.contains("市集") || title.t.contains("森袜") || title.t.contains("森杯")) {
                 lotteryMarketFlow(action.cx, action.cy);
                 if (!lotteryPageReady() && onRewardPopup()) lotteryEnter(null, null);
             } else {
-                tapV(action.cx, action.cy);
-                sleep(2500);
-                // 签到/领取后的奖励小弹窗：优先点收下/知道了，不行再返回（返回后确认仍在抽奖页）
-                for (int k = 0; k < 6; k++) {
-                    checkStop();
-                    if (onRewardPopup()) break;
-                    if (lotteryTaskAreaReady()) break;
-                    boolean closed = false;
-                    for (String kw : new String[]{"开心收下", "收下奖励", "知道了", "确定", "领取"}) {
-                        List<N> l = textNodes(kw, false, false);
-                        for (N n : l) {
-                            if (n.t.length() <= 6) { tapV(n.cx, n.cy); sleep(1500); closed = true; break; }
-                        }
-                        if (closed) break;
-                    }
-                    if (closed) continue;
-                    back();
-                    sleep(1200);
-                }
-                if (onRewardPopup() && !lotteryPageReady()) {
-                    if (!lotteryEnter(null, null)) break;
-                }
-                lotteryClaim();
+                lotteryBrowseFlow(action.cx, action.cy, title.t);
+                if (!lotteryPageReady() && onRewardPopup()) lotteryEnter(null, null);
             }
             sleep(1000);
         }
         status("森林寻宝（" + tag + "）：开始抽奖…");
+        if (!lotteryPageReady()) {
+            if (onRewardPopup()) lotteryEnter(null, null);
+            else lotteryRecoverPage();
+        }
         lotteryDraw();
     }
 
