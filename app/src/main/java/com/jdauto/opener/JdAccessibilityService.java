@@ -153,6 +153,12 @@ public class JdAccessibilityService extends AccessibilityService {
             }
 
             if ("forest".equals(job)) { runForestChild(); return; }
+            if ("lottery".equals(job)) {
+                ForestBot fb = new ForestBot(this);
+                runningBot = fb;
+                try { fb.runLotteryOnly(); } catch (Throwable ignored) {} finally { runningBot = null; }
+                return;
+            }
             if ("taobao".equals(job)) { runTbChild(); return; }
             if ("jd_bean".equals(job)) { runSubChild(new JdBeanBot(this, 30), false, ""); return; }
             if ("jd_ms".equals(job)) { runSubChild(new JdMiaoshaBot(this, 15), false, ""); return; }
