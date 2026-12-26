@@ -119,6 +119,7 @@ public class ZddGuangguangBot extends BaseTaskBot {
                 sleep(1.5);
                 continue;
             }
+            dismissCouponPopup();
             back();
             sleep(1.0);
             dismissZddPopup();
@@ -193,45 +194,30 @@ public class ZddGuangguangBot extends BaseTaskBot {
         return false;
     }
 
-    /** 在京东首页点击「种豆得豆」入口。 */
+    /** 在京东首页点击「种豆得豆」入口。只点展开态正常行位置（y 600..780），避开搜索框重叠区的屏外假坐标。 */
     private boolean tapZddEntry() {
         List<Item> ns = validNodes();
         for (Item n : ns) {
             String t = n.label.replace(" ", "");
-            if (t.equals("种豆得豆") && n.cy() > 300 && n.cy() < 2000 && n.cx() < 1100) {
+            if (t.equals("种豆得豆") && n.cy() >= 600 && n.cy() <= 780) {
                 tapV(n.cx(), n.cy());
                 sleep(3.0);
                 return true;
             }
         }
-        double[] p = findTextX(blocks(), "种豆得豆");
-        if (p != null && p[1] > 300 && p[1] < 2000) {
-            tapV(p[0], p[1]);
-            sleep(3.0);
-            return true;
+        for (Item o : blocks()) {
+            if (o.label.replace(" ", "").equals("种豆得豆") && o.cy() >= 600 && o.cy() <= 780) {
+                tapV(o.cx(), o.cy());
+                sleep(3.0);
+                return true;
+            }
         }
         return false;
     }
 
     /** 外部页常见的优惠券挽留弹窗会吞掉返回键，优先点「放弃优惠」关掉它。 */
     private boolean dismissCouponPopup() {
-        List<Item> ns = validNodes();
-        for (Item n : ns) {
-            if (n.label.replace(" ", "").contains("放弃优惠")) {
-                tapV(n.cx(), n.cy());
-                sleep(1.2);
-                return true;
-            }
-        }
-        List<Item> os = blocks();
-        for (Item o : os) {
-            if (o.label.replace(" ", "").contains("放弃优惠")) {
-                tapV(o.cx(), o.cy());
-                sleep(1.2);
-                return true;
-            }
-        }
-        return false;
+        return dismissCouponRetention();
     }
 
     private boolean backToTask(int maxPress) {
@@ -279,7 +265,7 @@ public class ZddGuangguangBot extends BaseTaskBot {
     }
 
     private boolean enterTaskPage(int maxTry) {
-        int backStreak = 0;
+        boolean cleanDone = false;
         for (int attempt = 0; attempt < maxTry; attempt++) {
             checkStop();
             if (!isJd()) {
@@ -311,9 +297,16 @@ public class ZddGuangguangBot extends BaseTaskBot {
             }
 
             refusePopup(os);
+            dismissCouponPopup();
 
-            if (onJdHome()) {
-                backStreak = 0;
+            // 只在展开态干净首页点图标；其它乱七八糟的活动页/搜索页直接清任务栈回首页顶部（不杀进程）
+            boolean canTapIcon = false;
+            for (Item n : ns) {
+                if (n.label.replace(" ", "").equals("种豆得豆") && n.cy() >= 600 && n.cy() <= 780) {
+                    canTapIcon = true; break;
+                }
+            }
+            if (onJdHome() && canTapIcon) {
                 if (tapZddEntry()) {
                     dismissZddPopup();
                     if (isTaskPanelNow()) return true;
@@ -325,13 +318,15 @@ public class ZddGuangguangBot extends BaseTaskBot {
                 }
             }
 
-            // 其它页面（外部 H5 / 京东子页）：逐级返回，不轻易杀进程
-            back();
-            backStreak++;
-            sleep(1.2);
-            if (backStreak >= 7) {
-                backStreak = 0;
-                lightResetJd();
+            if (!cleanDone || attempt >= 2) {
+                cleanDone = true;
+                home();
+                sleep(0.8);
+                launchPkgClean(JD_PKG);
+                sleep(5.0);
+            } else {
+                back();
+                sleep(1.2);
             }
         }
         return isTaskPanelNow();
