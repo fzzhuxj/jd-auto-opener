@@ -165,14 +165,28 @@ public class TaobaoFarmBot {
     }
 
     private void restartApp() {
+        // 前台淘宝 killBackgroundProcesses 杀不掉旧栈（视频权限页等会原样拉回）；改用 CLEAR_TASK 清栈回首页
         try {
-            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
-            if (am != null) am.killBackgroundProcesses(TB_PKG);
+            svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
         } catch (Exception ignored) {}
-        svc.pressBack();
-        sleep(0.6);
-        startApp();
-        sleep(1.2);
+        sleep(0.8);
+        AppOpener.launchPkgViaProxy(ctx, TB_PKG, true);
+        sleep(4.5);
+    }
+
+    /** 短剧视频页的「开启视频悬浮窗」弹窗会拦截返回并停留 PermissionActivity。只看屏幕 OCR 文字（防背景隐藏节点误判），只点「暂不」。 */
+    private boolean dismissVideoFloatPopup() {
+        StringBuilder sb = new StringBuilder();
+        for (OcrEngine.Line l : ocrBlocks()) sb.append(l.text).append(' ');
+        String os = sb.toString();
+        if (!os.contains("视频悬浮窗") && !os.contains("边看视频") && !os.contains("悬浮窗权限")) return false;
+        status("关闭淘宝视频悬浮窗权限弹窗（暂不）…");
+        if (!clickOcrText(new String[]{"暂不"})) {
+            tapRatio(0.3, 0.575);
+        }
+        sleep(1.5);
+        invalidateOcr();
+        return true;
     }
 
     private void tapRatio(double rx, double ry) {
@@ -582,10 +596,12 @@ public class TaobaoFarmBot {
                 handleSignin();
                 handleClaimGift();
 
-                // 第一阶段：进度驱动处理普通浏览任务
+                // 第一阶段：进度驱动处理普通浏览任务（限时最多 10 分钟，避免无效小游戏/直播任务拖住后续外部阶段）
+                long phase1Start = System.currentTimeMillis();
                 scrollPopupToTop();
                 int scrolls = 0, emptyScrolls = 0;
-                while (results.size() < MAX_TASKS && scrolls <= MAX_SCROLLS) {
+                while (results.size() < MAX_TASKS && scrolls <= MAX_SCROLLS
+                        && System.currentTimeMillis() - phase1Start < 10 * 60_000L) {
                     checkStop();
                     List<TItem> items = findTaskItems();
                     List<TItem> actionable = new ArrayList<>();
@@ -704,6 +720,7 @@ public class TaobaoFarmBot {
             // 淘宝冷启动常叠「好友给你分享了淘口令」和「明日7点后领肥料」两层弹窗，先关再判断入口
             dismissSharePopup();
             dismissInterstitial();
+            dismissVideoFloatPopup();
             if (screenHasText(POPUP_MARKERS) && TB_PKG.equals(pkg())) return true;
             if (!TB_PKG.equals(pkg())) {
                 status("当前不在手机淘宝(" + pkg() + ")，拉起淘宝…");
@@ -719,15 +736,9 @@ public class TaobaoFarmBot {
             status("已在淘宝但未见入口，按返回退回淘宝首页…");
             svc.pressBack();
             sleep(1.6);
-            if (i == 5) {
-                status("返回多次无效，重启淘宝回首页…");
-                try {
-                    svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
-                    sleep(0.8);
-                    ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
-                    if (am != null) am.killBackgroundProcesses(TB_PKG);
-                    sleep(1.0);
-                } catch (Exception ignored) {}
+            if (i == 3 || i == 7) {
+                status("返回多次无效，清任务栈回淘宝首页（不杀进程）…");
+                restartApp();
             }
         }
         return false;
@@ -861,6 +872,7 @@ public class TaobaoFarmBot {
         dismissSharePopup();
         dismissInterstitial();
         dismissGameExitDialog();
+        dismissVideoFloatPopup();
         if (screenHasText(POPUP_MARKERS)) return true;
         dismissNetworkError();
         if (screenHasText(new String[]{"好物上新", "农场好物系列"})) {
@@ -1052,7 +1064,7 @@ public class TaobaoFarmBot {
 
             boolean onSearchPage = containsAny(joined, SEARCH_MARKERS);
             if (!onSearchPage) {
-                long end = System.currentTimeMillis() + 4000;
+                long end = System.currentTimeMillis() + 1800;
                 while (System.currentTimeMillis() < end) {
                     if (containsAny(String.join(" ", texts()), SEARCH_MARKERS)) { onSearchPage = true; break; }
                     sleep(0.4);
@@ -1066,7 +1078,11 @@ public class TaobaoFarmBot {
 
             if (!onSearchPage && containsAny(item.title, DWELL_KW) && !containsAny(item.title, DWELL_EXCLUDE)) {
                 boolean awarded = dwellForReward();
-                return new TaskResult(item.title, mode, awarded, awarded ? "停留到账成功" : "停留后未到账");
+                if (!awarded) {
+                    browse(12, mode, false);
+                    return new TaskResult(item.title, mode, true, "淘工厂/淘金币停留后浏览兜底");
+                }
+                return new TaskResult(item.title, mode, true, "停留到账成功");
             }
 
             if (onSearchPage) {
@@ -1169,12 +1185,15 @@ public class TaobaoFarmBot {
         int maxSec = titleSec + 12; // end_buffer 1.5s + 10s 余量（对应原脚本）
         while (swipes < 120) {
             checkStop();
+            long elapsedMs = System.currentTimeMillis() - started;
+            double elapsedSec = elapsedMs / 1000.0;
+            if (elapsedSec >= maxSec) break;
             List<String> t = texts();
             Integer cd = extractCountdown(t);
             String joined = String.join(" ", t);
-            long elapsedMs = System.currentTimeMillis() - started;
-            double elapsedSec = elapsedMs / 1000.0;
             boolean endSignal = elapsedSec >= 3.0 && containsAny(joined, END_SIGNALS);
+            if (elapsedSec >= 3.0 && containsAny(joined, INSTANT_MARKERS)) break;
+            if (dismissVideoFloatPopup()) { swipes++; continue; }
 
             if ("direct".equals(mode) && swipes > 0 && containsAny(joined, LOST_MARKERS)) {
                 goBack();
@@ -1187,7 +1206,7 @@ public class TaobaoFarmBot {
                 invalidateOcr();
                 return swipes;
             }
-            if (endSignal || (cd != null && cd <= 0) || elapsedSec >= maxSec) break;
+            if (endSignal || (cd != null && cd <= 0)) break;
 
             long dur = 600 + rng.nextInt(601);
             double margin = 0.12;
