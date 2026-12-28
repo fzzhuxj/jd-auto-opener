@@ -9,7 +9,13 @@ import java.util.Set;
 /** 种豆得豆任务弹窗里逐个完成剩余的「逛一逛」浏览任务（原生节点优先，OCR 兜底）。 */
 public class ZddGuangguangBot extends BaseTaskBot {
     private static final String JD_PKG = "com.jingdong.app.mall";
-    private final int dwellSec = 13;
+    /** 小游戏、邀请、下单、百度跳转等不适合纯浏览自动化的任务，一律跳过 */
+    private static final String[] SKIP_KW = {
+            "玩一玩", "玩AI", "通过1关", "通过一关", "向僵尸开炮", "烧脑挪车", "掼蛋",
+            "斗地主", "冲关", "消消", "挪车", "旅行", "邀请好友", "去下单", "买好物",
+            "百度", "桌面小组件", "PLUS会员"
+    };
+    private static final String[] BROWSE_KW = {"浏览", "逛", "精选", "好物推荐", "每日领钱", "东东农场"};
 
     private static class GgTarget {
         double x, y;
@@ -17,8 +23,16 @@ public class ZddGuangguangBot extends BaseTaskBot {
         GgTarget(double x, double y, String key) { this.x = x; this.y = y; this.key = key; }
     }
 
+    private final boolean ballsOnly;
+
     public ZddGuangguangBot(JdAccessibilityService svc) {
+        this(svc, false);
+    }
+
+    /** ballsOnly=true 时只领主界面能量球，不进任务面板做浏览（仅命令行专项验证用）。 */
+    public ZddGuangguangBot(JdAccessibilityService svc, boolean ballsOnly) {
         super(svc, Prefs.KEY_JD_STATUS);
+        this.ballsOnly = ballsOnly;
     }
 
     private List<Item> blocks() {
@@ -55,15 +69,9 @@ public class ZddGuangguangBot extends BaseTaskBot {
         return false;
     }
 
+    /** 只用屏幕像素 OCR 判断，避免背景隐藏节点造成「连签弹窗挡着也以为在任务面板」的误判 */
     private boolean isTaskPanelNow() {
-        List<Item> ns = validNodes();
-        List<Item> os = null;
-        for (Item n : ns) {
-            String t = n.label.replace(" ", "");
-            if (t.contains("做任务") && t.contains("收获值")) return true;
-        }
-        os = blocks();
-        return isTaskPanelIn(ns, os);
+        return isTaskPanelIn(new ArrayList<Item>(), blocks());
     }
 
     private boolean isZddMainIn(List<Item> ns) {
@@ -136,21 +144,35 @@ public class ZddGuangguangBot extends BaseTaskBot {
         backToJdHome();
     }
 
-    /** 关闭种豆得豆主页的「连续签到奖励」弹窗（只在确认识别到弹窗时点击右上角叉）。 */
+    /** 处理「连续签到奖励」弹窗：先领「点击领奖」，没领奖按钮或领完仍在则点右上角叉关闭。 */
     private boolean dismissZddPopup() {
-        List<Item> ns = validNodes();
-        String nj = txtOf(ns);
-        boolean inNode = nj.contains("连续签到奖励") || nj.contains("连签7天最高得");
-        List<Item> os = null;
-        boolean hit = inNode;
+        List<Item> os = blocks();
+        String oj = txtOf(os);
+        // 主界面礼盒下方本来就有「明天继续来领」，不能把它当成连签弹窗去点右上叉
+        if (oj.contains("瓜分5千万京豆")) return false;
+        boolean signReward = oj.contains("连续签到奖励") || oj.contains("连签7天最高得");
+        boolean tomorrow = oj.contains("明天继续来领") || oj.contains("明天继续领奖") || oj.contains("坚持签到");
+        boolean hit = signReward || tomorrow;
         if (!hit) {
-            os = blocks();
-            String oj = txtOf(os);
-            hit = oj.contains("连续签到奖励") || oj.contains("连签7天最高得");
+            String nj = txtOf(validNodes());
+            signReward = nj.contains("连续签到奖励") || nj.contains("连签7天最高得");
+            hit = signReward || nj.contains("明天继续来领") || nj.contains("明天继续领奖");
         }
         if (!hit) return false;
+        // 领完奖后还会弹「明天继续来领」，那个红按钮不用点，只点右上叉关窗
+        if (signReward) {
+            for (Item o : os) {
+                String t = o.label.replace(" ", "");
+                if (t.contains("点击领奖") || t.equals("领取")) {
+                    status("【种豆得豆】领取连续签到奖励…");
+                    tapV(o.cx(), o.cy());
+                    sleep(1.8);
+                    return true;
+                }
+            }
+        }
         status("【种豆得豆】关闭连续签到奖励弹窗…");
-        // 优先找右上角关闭图标节点
+        List<Item> ns = validNodes();
         for (Item n : ns) {
             String d = (n.desc == null ? "" : n.desc).replace(" ", "");
             String t = n.label.replace(" ", "");
@@ -161,7 +183,7 @@ public class ZddGuangguangBot extends BaseTaskBot {
                 return true;
             }
         }
-        tapV(1162, 716);
+        tapV(1190, 716);
         sleep(1.5);
         return true;
     }
@@ -220,12 +242,38 @@ public class ZddGuangguangBot extends BaseTaskBot {
         return dismissCouponRetention();
     }
 
+    private boolean zddPopupShown() {
+        String s = txtOf(blocks());
+        return s.contains("连续签到奖励") || s.contains("连签7天最高得");
+    }
+
+    /** 误入小程序游戏页（创建角色/服务器选择/开始游戏）：返回键被拦截，必须清栈重开京东。 */
+    private boolean inMiniGame() {
+        if (!isJd()) return false;
+        String s = txtOf(blocks());
+        return s.contains("创建角色") || s.contains("服务器选择") || s.contains("选择服务器")
+                || s.contains("开始游戏") || s.contains("进入游戏");
+    }
+
     private boolean backToTask(int maxPress) {
-        for (int i = 0; i < maxPress; i++) {
+        for (int i = 0; i < maxPress + 3; i++) {
             checkStop();
-            if (isTaskPanelNow()) return true;
+            // 小程序游戏页（创建角色/服务器选择）会拦截返回键，只能清任务栈重开京东
+            if (inMiniGame()) {
+                status("【种豆得豆】误入小程序游戏页，清任务栈重开京东…");
+                home();
+                sleep(0.8);
+                launchPkgClean(JD_PKG);
+                sleep(5.5);
+                return false;
+            }
+            if (dismissZddPopup()) {
+                if (isTaskPanelNow() && !zddPopupShown()) return true;
+                continue;
+            }
+            if (isTaskPanelNow() && !zddPopupShown()) return true;
             dismissCouponPopup();
-            if (isTaskPanelNow()) return true;
+            if (isTaskPanelNow() && !zddPopupShown()) return true;
             if (!isJd()) {
                 if (!ensurePkgForeground(JD_PKG, 1, 4.5)) continue;
                 sleep(1.5);
@@ -234,13 +282,13 @@ public class ZddGuangguangBot extends BaseTaskBot {
                 sleep(1.3);
             }
             dismissZddPopup();
-            if (isTaskPanelNow()) return true;
+            if (isTaskPanelNow() && !zddPopupShown()) return true;
             if (onJdHome()) return false;
             if (isZddMainNow()) {
-                if (tapEarnHarvest() && isTaskPanelNow()) return true;
+                if (tapEarnHarvest() && isTaskPanelNow() && !zddPopupShown()) return true;
             }
         }
-        return isTaskPanelNow();
+        return isTaskPanelNow() && !zddPopupShown();
     }
 
     private boolean refusePopup(List<Item> bs) {
@@ -332,58 +380,133 @@ public class ZddGuangguangBot extends BaseTaskBot {
         return isTaskPanelNow();
     }
 
-    /** 找出当前屏幕可见的「逛一逛」按钮及其所在行标题键，用于按任务去重。 */
+    /** 只挑明确的「浏览页面 Xs 可得」类浏览任务，排除小游戏/下单/邀请/百度跳转。 */
     private List<GgTarget> findGgTargets() {
-        List<Item> ns = validNodes();
+        List<Item> os = blocks();
         List<Item> src = new ArrayList<>();
-        for (Item n : ns) {
-            if ("逛一逛".equals(n.label.replace(" ", "")) && n.cx() > 900 && n.cy() > 1100 && n.cy() < 2710) {
-                src.add(n);
-            }
-        }
-        List<Item> os = null;
-        if (src.isEmpty()) {
-            os = blocks();
-            for (Item b : os) {
-                if ("逛一逛".equals(b.label.replace(" ", "")) && b.x1 > 900 && b.cy() > 1100 && b.cy() < 2710) {
-                    src.add(b);
-                }
+        for (Item o : os) {
+            String t = o.label.replace(" ", "");
+            // 面板里的可逛按钮有「逛一逛 / 去完成 / 继续逛」三种，灰色「已完成」不算
+            if (("逛一逛".equals(t) || "去完成".equals(t) || "继续逛".equals(t))
+                    && o.cx() > 900 && o.cy() > 1000 && o.cy() < 2710) {
+                src.add(o);
             }
         }
         Collections.sort(src, (a, b) -> Double.compare(a.cy(), b.cy()));
 
         List<GgTarget> out = new ArrayList<>();
         for (Item b : src) {
-            // 找按钮左侧同一行的文本作为任务标识（节点优先，OCR 兜底）
-            List<Item> pool = ns;
-            StringBuilder left = new StringBuilder();
-            for (int pass = 0; pass < 2; pass++) {
-                if (pass == 1) {
-                    if (left.length() > 0) break;
-                    if (os == null) os = blocks();
-                    pool = os;
-                }
-                List<Item> rows = new ArrayList<>();
-                for (Item t : pool) {
-                    if (t == b) continue;
-                    String s = t.label.replace(" ", "").trim();
-                    if (s.isEmpty() || "逛一逛".equals(s)) continue;
-                    if (t.x2 <= b.x1 + 10 && Math.abs(t.cy() - b.cy()) <= 70) rows.add(t);
-                }
-                Collections.sort(rows, (a, c) -> {
-                    int dy = Integer.compare(a.y1, c.y1);
-                    return dy != 0 ? dy : Double.compare(a.x1, c.x1);
-                });
-                StringBuilder sb = new StringBuilder();
-                for (Item r : rows) sb.append(r.label.replace(" ", "").trim()).append("|");
-                left = sb;
+            List<Item> rows = new ArrayList<>();
+            for (Item t : os) {
+                if (t == b) continue;
+                String s = t.label.replace(" ", "").trim();
+                if (s.isEmpty() || "逛一逛".equals(s) || "去完成".equals(s) || "继续逛".equals(s)) continue;
+                // 上下两行（标题+副标题）都纳入，避免标题被漏读而误把相邻小游戏当浏览任务
+                if (t.x2 <= b.x1 - 20 && Math.abs(t.cy() - b.cy()) <= 95) rows.add(t);
             }
-            String key = left.length() > 0 ? left.toString() : ("pos@" + ((int) b.cy() / 45));
-            // 与上一个目标太近则跳过重复项
+            Collections.sort(rows, (a, c) -> Double.compare(a.x1, c.x1));
+            StringBuilder rowText = new StringBuilder();
+            String longest = "";
+            for (Item r : rows) {
+                String s = r.label.replace(" ", "").trim();
+                rowText.append(s).append("|");
+                if (s.length() > longest.length()) longest = s;
+            }
+            String rt = rowText.toString();
+            if (containsAny(rt, SKIP_KW)) continue;
+            boolean browseHit = false;
+            for (String kw : BROWSE_KW) if (rt.contains(kw)) { browseHit = true; break; }
+            if (!browseHit) continue;
+            String key = longest.isEmpty() ? ("pos@" + ((int) b.cy() / 45)) : longest;
             if (!out.isEmpty() && Math.abs(out.get(out.size() - 1).y - b.cy()) < 35) continue;
             out.add(new GgTarget(b.cx(), b.cy(), key));
         }
         return out;
+    }
+
+    /** 浏览页右下角有「继续浏览 N 秒」倒计时，满时长会显示「已完成 点击立即返回」。 */
+    private void waitBrowseDone() {
+        int waited = 0;
+        while (waited < 22) {
+            checkStop();
+            String s = txtOf(blocks());
+            // 误点进小游戏/外部应用时立刻退出，不空等倒计时
+            if (containsAny(s, "参加AI掼蛋", "立即前往", "开始游戏", "创建角色", "赢海量京豆")) {
+                status("【种豆得豆】识别到误入小游戏页，立即返回");
+                return;
+            }
+            if (waited >= 5 && (s.contains("已完成") || s.contains("点击立即返回") || s.contains("浏览完成"))) {
+                sleep(0.8);
+                return;
+            }
+            sleep(1.0);
+            waited++;
+        }
+    }
+
+    /** 任务面板顶部的「去签到」（+5 收获值），只点一次。 */
+    private void tapDailySignIn() {
+        for (Item o : blocks()) {
+            String t = o.label.replace(" ", "");
+            if (t.equals("去签到") && o.cx() > 900 && o.cy() > 700 && o.cy() < 1700) {
+                status("【种豆得豆】点击「去签到」领取收获值…");
+                tapV(o.cx(), o.cy());
+                sleep(1.8);
+                dismissZddPopup();
+                return;
+            }
+        }
+    }
+
+    /** 读取主界面「我的收获值 N」当前数值，用于判断能量球是否真的到账。 */
+    private int harvestValue(List<Item> ns) {
+        for (Item n : ns) {
+            if (!n.label.contains("我的收获值")) continue;
+            for (Item m : ns) {
+                String s = m.label.replace(" ", "").trim();
+                if (s.matches("\\d+") && Math.abs(m.cy() - n.cy()) <= 35 && m.cx() > n.cx()) {
+                    try { return Integer.parseInt(s); } catch (Exception ignored) {}
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** 领取种豆得豆主界面顶部「+N」绿色能量球（已完成任务的收获值奖励）。
+     *  只认 y 450..900 的原生节点，避开下方 y≈1759 的「+20/+50/+10/+200」购物外链入口；
+     *  领完会刷新出新的球，设 24 次上限 + 连续 2 次收获值不涨即停，防止死循环。 */
+    private int collectEnergyBalls() {
+        int got = 0, stagnant = 0;
+        for (int i = 0; i < 24; i++) {
+            checkStop();
+            if (!isZddMainNow()) break;
+            List<Item> ns = validNodes();
+            Item ball = null;
+            int best = 0;
+            for (Item n : ns) {
+                if (!n.valid()) continue;
+                String t = n.label.replace(" ", "").trim();
+                if (!t.matches("\\+\\d+")) continue;
+                double cx = n.cx(), cy = n.cy();
+                if (cy < 450 || cy > 900 || cx < 40 || cx > 780) continue;
+                int v;
+                try { v = Integer.parseInt(t.substring(1)); } catch (Exception ignored) { continue; }
+                if (v <= 0) continue; // +0 是倒计时中的空球，点它没用
+                if (v > best) { best = v; ball = n; }
+            }
+            if (ball == null) break;
+            int before = harvestValue(ns);
+            status("【种豆得豆】领取已完成任务的能量球 " + ball.label.trim() + "…");
+            tapV(ball.cx(), ball.cy());
+            sleep(1.5);
+            refusePopup(blocks());
+            int after = harvestValue(validNodes());
+            got++;
+            if (before >= 0 && after >= 0 && after <= before) stagnant++;
+            else stagnant = 0;
+            if (stagnant >= 2) break;
+        }
+        return got;
     }
 
     @Override
@@ -393,18 +516,31 @@ public class ZddGuangguangBot extends BaseTaskBot {
             return 1;
         }
         launchJd();
+        if (ballsOnly) {
+            if (!isZddMainNow()) {
+                enterTaskPage(3);
+                back();
+                sleep(1.2);
+            }
+            int n = collectEnergyBalls();
+            status("【种豆得豆】能量球领取结束，共领取 " + n + " 个");
+            return 0;
+        }
+        collectEnergyBalls();
         if (!enterTaskPage(6)) {
             String j = txtOf(blocks());
             status(j.contains("活动太火爆") ? "【种豆得豆】服务端限流「活动太火爆」，本次跳过，稍后可单独重跑"
                     : "【种豆得豆】未能进入「做任务得更多收获值」弹窗，跳过本段");
             return 2;
         }
+        tapDailySignIn();
+        if (!isTaskPanelNow()) enterTaskPage(4);
 
         int done = 0, stalls = 0, scrolls = 0;
         Set<String> triedKeys = new HashSet<>();
         for (int page = 0; page < 32; page++) {
             checkStop();
-            if (!isTaskPanelNow()) {
+            if (!isTaskPanelNow() || zddPopupShown()) {
                 status("【种豆得豆】不在任务弹窗，尝试重新进入…");
                 if (!backToTask(3) && !enterTaskPage(4)) {
                     status("【种豆得豆】重进任务弹窗失败，结束");
@@ -428,11 +564,11 @@ public class ZddGuangguangBot extends BaseTaskBot {
             triedKeys.add(g.key);
             done++;
             String shortKey = g.key.length() > 18 ? g.key.substring(0, 18) : g.key;
-            status("【种豆得豆】第 " + done + " 项「逛一逛」(" + shortKey + ")，停留 " + dwellSec + " 秒…");
+            status("【种豆得豆】第 " + done + " 项浏览任务(" + shortKey + ")，等待页面倒计时完成…");
             tapV(g.x, g.y);
-            sleep(3);
+            sleep(2.5);
             refusePopup(blocks());
-            sleep(Math.max(2, dwellSec - 3));
+            waitBrowseDone();
             boolean ok = backToTask(5);
             if (!ok) {
                 if (!enterTaskPage(4)) {
@@ -441,7 +577,9 @@ public class ZddGuangguangBot extends BaseTaskBot {
                 }
             }
         }
-        status("【种豆得豆】逛一逛结束，共完成 " + done + " 项");
+        if (isTaskPanelNow()) { back(); sleep(1.5); }
+        int balls = collectEnergyBalls();
+        status("【种豆得豆】逛一逛结束，共完成 " + done + " 项，领取能量球 " + balls + " 个");
         return 0;
     }
 }

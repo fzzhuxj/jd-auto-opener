@@ -118,7 +118,7 @@ public class JdAccessibilityService extends AccessibilityService {
             return;
         }
         suiteStatus("【京东任务 2/3】开始秒杀 - 赚更多京豆…");
-        runSubChild(new JdMiaoshaBot(this, 15), mirrorSuite, "【京东·秒杀】");
+        runSubChild(new JdMiaoshaBot(this, 60), mirrorSuite, "【京东·秒杀】");
         if (suiteStopRequested) return;
         suiteStatus("【京东任务 3/3】开始种豆得豆「逛一逛」…");
         runSubChild(new ZddGuangguangBot(this), mirrorSuite, "【京东·种豆】");
@@ -161,8 +161,9 @@ public class JdAccessibilityService extends AccessibilityService {
             }
             if ("taobao".equals(job)) { runTbChild(); return; }
             if ("jd_bean".equals(job)) { runSubChild(new JdBeanBot(this, 30), false, ""); return; }
-            if ("jd_ms".equals(job)) { runSubChild(new JdMiaoshaBot(this, 15), false, ""); return; }
+            if ("jd_ms".equals(job)) { runSubChild(new JdMiaoshaBot(this, 60), false, ""); return; }
             if ("zdd".equals(job)) { runSubChild(new ZddGuangguangBot(this), false, ""); return; }
+            if ("zdd_balls".equals(job)) { runSubChild(new ZddGuangguangBot(this, true), false, ""); return; }
             if ("manor".equals(job)) { runSubChild(new AlipayManorDrawBot(this), false, ""); return; }
             if ("alifarm".equals(job)) { runSubChild(new AlipayFarmBot(this), false, ""); return; }
             if ("jdchain".equals(job)) { runJdChainInternal(false); return; }

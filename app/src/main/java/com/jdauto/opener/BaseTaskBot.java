@@ -225,7 +225,13 @@ public abstract class BaseTaskBot {
 
     protected void tapV(double vx, double vy) {
         checkStop();
-        svc.tapReal((float) (vx * realW / VW), (float) (vy * realH / VH));
+        float x = (float) (vx * realW / VW), y = (float) (vy * realH / VH);
+        // 无障碍节点里偶发屏外/负坐标假节点，直接忽略，避免 GestureDescription 抛异常中断整条链
+        if (x < 0 || y < 0 || x >= realW || y >= realH) {
+            android.util.Log.w("JdAutoBot", "忽略屏外点击坐标 " + x + "," + y);
+            return;
+        }
+        svc.tapReal(x, y);
         invalidate();
     }
 

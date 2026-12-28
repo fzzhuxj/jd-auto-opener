@@ -29,8 +29,18 @@ public class JdBeanBot extends BaseTaskBot {
     public JdBeanBot(JdAccessibilityService svc, int maxRounds) {
         super(svc, Prefs.KEY_JD_STATUS);
         this.maxRounds = maxRounds;
-        Collections.addAll(skipKeywords, "添加桌面小组件", "添加小组件",
-                "挪车竞技场", "消消大玩家", "玩一玩", "通过1关", "通过一关");
+        Collections.addAll(skipKeywords, "添加桌面小组件", "添加小组件", "桌面小组件",
+                "挪车竞技场", "消消大玩家", "玩一玩", "通过1关", "通过一关", "百度", "百度地图",
+                "金条", "提额", "可分超长期", "我的黄金", "领现金", "邀好友", "邀请好友",
+                "今日必领权益", "PLUS", "领权益", "访问互动游戏", "一步两步", "盲盒", "小游戏",
+                "游戏", "掼蛋", "斗地主", "挪车", "消消", "下单", "借款", "贷款", "基金",
+                "理财", "开卡", "开通",
+                // 白条只排除开通/提额/借款类操作；「逛白条频道页」是纯浏览任务，允许做
+                "开白条", "白条提额", "白条借款", "白条取现", "白条开通", "白条申请",
+                // 与秒杀段同一张面板：用户确认排除的加购/领券类任务（需真实加购5件商品）
+                "领券享全场优惠", "浏览优选好物专场", "逛页面浏览商品", "浏览活动页商品",
+                "加购5款商品", "加购5个商品", "选择5个商品", "选擇5个商品", "挑选商品",
+                "5个商品", "5款商品", "浏览15秒", "加购", "选择5", "选擇5", "浏览会场并加购");
         stats.put("browse", 0); stats.put("complete", 0); stats.put("scratch_card", 0);
         stats.put("scratched", 0); stats.put("skipped", 0);
     }
@@ -85,6 +95,14 @@ public class JdBeanBot extends BaseTaskBot {
             checkStop();
             if (!pkg().contains(JD_PKG)) return;
             List<Item> nodes = sense();
+            // 「路径：点击[我的]-互动游戏」是小游戏引导弹窗，没有关闭按钮，用返回键退出
+            String all = joinAll(nodes);
+            if (all.contains("路径：点击") || all.contains("路径:点击")
+                    || all.contains("点击[我的]") || all.contains("点击 [我的]")) {
+                back();
+                sleep(1.0);
+                continue;
+            }
             boolean acted = false;
             for (String kw : POPUP_KWS) {
                 Pos pos = findItem(nodes, kw, false);
@@ -209,6 +227,7 @@ public class JdBeanBot extends BaseTaskBot {
         StringBuilder sb = new StringBuilder();
         for (Item nb : nodes) {
             if (nb.label.isEmpty() || !nb.valid()) continue;
+            if (nb.label.contains("javascript") || nb.label.contains("void(0)")) continue;
             if (nb.x2 > Math.min(b.x1 - 10, 980)) continue;
             if (Math.abs(nb.cy() - cy) <= 75) {
                 if (sb.length() > 0) sb.append(" ");
@@ -220,8 +239,8 @@ public class JdBeanBot extends BaseTaskBot {
 
     private List<Pending> getPending(List<Item> nodes) {
         LinkedHashMap<String, Integer> prio = new LinkedHashMap<>();
-        prio.put("去浏览", 0); prio.put("点2个商品", 0); prio.put("逛一逛", 0);
-        prio.put("去完成", 1); prio.put("去刮卡", 2);
+        prio.put("去刮卡", 0); prio.put("去浏览", 0); prio.put("点2个商品", 0); prio.put("逛一逛", 0);
+        // 「去完成」几乎都是小游戏/订阅/桌面小组件，安全边界内一律不做
         prio.put("立即领取", 3); prio.put("去领取", 3); prio.put("领取", 3); prio.put("签到", 3);
 
         List<Pending> result = new ArrayList<>();
@@ -230,7 +249,7 @@ public class JdBeanBot extends BaseTaskBot {
             String t = it.label;
             if (t.length() > 12) continue;
             double cx = it.cx(), cy = it.cy();
-            if (cx < VW * 0.72) continue;
+            if (cx < VW * 0.72 || cx > VW || cy < 0 || cy > VH) continue;
             String act = null;
             for (Map.Entry<String, Integer> e : prio.entrySet()) {
                 if (t.contains(e.getKey())) { act = e.getKey(); break; }
@@ -238,8 +257,17 @@ public class JdBeanBot extends BaseTaskBot {
             if (act == null && P_LEAD_BEAN.matcher(t).find()) act = "领取";
             if (act == null) continue;
             String name = rowLabel(nodes, it);
+            // 主页「点击领取」浮标没有同行任务标题，不能当成任务行；真实领取任务一定有左侧描述
+            if (name.isEmpty() && ("领取".equals(act) || "立即领取".equals(act)
+                    || "去领取".equals(act) || "签到".equals(act))) continue;
+            // 「签到日历」是页面顶部入口不是任务按钮；「秒杀×天天刮京豆/天天领豆」是页面标题，不是任务名
+            if (t.contains("日历")) continue;
+            if (name.contains("天天刮京豆") || name.contains("天天领豆")
+                    || name.contains("秒杀×") || name.contains("秒杀x")) continue;
             boolean skip = false;
-            for (String kw : skipKeywords) if (name.contains(kw)) { skip = true; break; }
+            for (String kw : skipKeywords) {
+                if (name.contains(kw) || t.contains(kw)) { skip = true; break; }
+            }
             if (skip) continue;
             result.add(new Pending(prio.get(act), act, name.isEmpty() ? t : name, cx, cy));
         }
@@ -252,7 +280,9 @@ public class JdBeanBot extends BaseTaskBot {
         int empty = 0;
         for (int i = 0; i < 6; i++) {
             int before = seen.size();
-            for (Pending p : getPending(sense())) {
+            List<Item> frame = ocr();
+            if (frame.isEmpty()) frame = sense();
+            for (Pending p : getPending(frame)) {
                 String key = p.act + "|" + ((int) (p.y / 60));
                 if (!seen.containsKey(key)) seen.put(key, p);
             }
@@ -266,25 +296,67 @@ public class JdBeanBot extends BaseTaskBot {
         return out;
     }
 
+    private long lastPanelTapMs = 0;
+    private double lastPanelTapX = -1, lastPanelTapY = -1;
+
+    /** 同一入口 1.5 秒内不重复点，避免面板在开/关之间来回震荡。 */
+    private boolean tapPanelEntry(Pos p) {
+        long now = System.currentTimeMillis();
+        if (now - lastPanelTapMs < 1500 && Math.abs(p.x - lastPanelTapX) < 60
+                && Math.abs(p.y - lastPanelTapY) < 60) {
+            sleep(1.0);
+            return false;
+        }
+        lastPanelTapMs = now;
+        lastPanelTapX = p.x;
+        lastPanelTapY = p.y;
+        status("【京豆】打开「做任务解锁京豆刮卡」任务面板…");
+        tapV(p.x, p.y);
+        sleep(2.4);
+        return true;
+    }
+
+    /** 面板内右侧动作按钮原始行数（不过滤排除词）：面板里全是排除项时也要能判定「面板已打开」。 */
+    private int rawActionRows(List<Item> screen) {
+        int n = 0;
+        for (Item it : screen) {
+            if (!it.valid()) continue;
+            String t = it.label;
+            if (t.length() > 12) continue;
+            double cx = it.cx(), cy = it.cy();
+            // 只数面板列表区（y>=1450）的右侧按钮，主页「待刮卡+1」(y≈735) 不算
+            if (cx < VW * 0.72 || cx > VW || cy < 1450 || cy > VH) continue;
+            if (t.contains("去浏览") || t.contains("去刮卡") || t.contains("去完成")
+                    || t.contains("已刮卡") || t.contains("立即领取") || t.contains("去领取")
+                    || t.contains("待刮卡") || P_LEAD_BEAN.matcher(t).find()) n++;
+        }
+        return n;
+    }
+
+    /** 面板横幅「做任务解锁京豆刮卡」+ 至少 1 行动作，或面板区 ≥2 行动作才算真面板；主页「全部任务/浏览6s」不算。 */
+    private boolean panelShown(List<Item> screen) {
+        if (screen == null || screen.isEmpty()) return false;
+        int raw = rawActionRows(screen);
+        return (joinAll(screen).contains("做任务解锁京豆刮卡") && raw >= 1) || raw >= 2;
+    }
+
+    /** 真正点开「做任务解锁京豆刮卡」弹窗；绝不能把主页红按钮上的文字当成弹窗已打开。 */
     private boolean openPanel() {
         closePopups();
         for (int i = 0; i < 6; i++) {
             checkStop();
-            List<Item> nodes = sense();
-            if (!getPending(nodes).isEmpty()) return true;
-            boolean panelOpen = false;
-            for (Item it : nodes) {
-                if (it.hit("做任务解锁京豆刮卡") || it.hit("做任务解锁刮卡") || it.hit("刮卡次数")) {
-                    panelOpen = true; break;
-                }
-            }
-            if (panelOpen) return true;
-            Pos pos = findItem(nodes, "全部任务", true);
-            if (pos == null) pos = findItem(nodes, "全部任务", false);
+            List<Item> screen = ocr(); // 只认屏幕像素，避免背景隐藏节点误判
+            // 已经打开任务弹窗（右侧出现「去浏览 / 去刮卡」按钮）
+            if (panelShown(screen)) return true;
+            // 主页「立即刮卡」由每轮开头的 scratchAll() 处理，不能当成面板已打开
+            // 入口也只用屏幕 OCR：面板打开后隐藏节点里仍有主页「全部任务」，会误点把面板关掉
+            Pos pos = findItem(screen, "全部任务", false);
+            if (pos == null) pos = findItem(screen, "做任务解锁刮卡", false);
+            if (pos == null) pos = findItem(screen, "做任务解锁京豆刮卡", false);
             if (pos != null) {
-                tapV(pos.x, pos.y);
-                sleep(1.6);
-                if (!getPending(sense()).isEmpty()) return true;
+                tapPanelEntry(pos);
+                List<Item> after = ocr();
+                if (panelShown(after)) return true;
             } else {
                 closePopups();
                 if (i % 2 == 0) swipeV(VW * 0.5, VH * 0.55, VW * 0.5, VH * 0.85, 350);
@@ -292,7 +364,7 @@ public class JdBeanBot extends BaseTaskBot {
                 sleep(0.9);
             }
         }
-        return !getPending(sense()).isEmpty();
+        return panelShown(ocr());
     }
 
     private void doPointGoods() {
@@ -339,21 +411,30 @@ public class JdBeanBot extends BaseTaskBot {
         }
     }
 
+    /** 新版「天天刮京豆」点「立即刮卡」即出「获得京豆」结果卡，不需旧版固定滑动手势。 */
     private int scratchAll() {
-        int count = 0;
-        for (int i = 0; i < 30; i++) {
+        int count = 0, noChange = 0;
+        for (int i = 0; i < 15; i++) {
             checkStop();
-            Pos pos = findItem(sense(), "立即刮卡", false);
+            Pos pos = findItem(ocr(), "立即刮卡", false);
+            if (pos == null) pos = findItem(sense(), "立即刮卡", false);
             if (pos == null) break;
-            tapV(VW * 0.5, VH * 0.339);
-            sleep(1.5);
-            swipeV(VW * 0.17, VH * 0.487, VW * 0.82, VH * 0.487, 400);
-            sleep(1.2);
-            tapV(VW * 0.5, VH * 0.83);
-            sleep(0.8);
+            tapV(pos.x, pos.y);
+            sleep(2.5);
+            backToBean(6);
+            Pos after = findItem(ocr(), "立即刮卡", false);
+            if (after != null) {
+                // 结果弹窗或跳转页未结束，再按一次返回重新核对
+                back();
+                sleep(1.2);
+                if (findItem(ocr(), "立即刮卡", false) != null) {
+                    noChange++;
+                    if (noChange >= 2) break;
+                } else noChange = 0;
+            } else noChange = 0;
             count++;
+            stats.put("scratched", stats.get("scratched") + 1);
         }
-        if (count > 0) stats.put("scratched", stats.get("scratched") + count);
         return count;
     }
 
@@ -385,7 +466,8 @@ public class JdBeanBot extends BaseTaskBot {
                 }
 
                 Pending p = pending.get(0);
-                String key = p.act + "@" + ((int) (p.y / 50));
+                // 用任务名做重复判定：面板每次滚到同一任务时 y 会变，按 y 做 key 永远累计不到 repeat
+                String key = p.act + "@" + p.name.substring(0, Math.min(14, p.name.length())).trim();
                 repeat = key.equals(lastKey) ? repeat + 1 : 0;
                 lastKey = key;
                 if (repeat >= 2) {
@@ -407,7 +489,7 @@ public class JdBeanBot extends BaseTaskBot {
                 } else if ("去浏览".equals(p.act) || "点2个商品".equals(p.act) || "逛一逛".equals(p.act)) {
                     bump("browse");
                     if ("点2个商品".equals(p.act)) doPointGoods();
-                    else sleep(8);
+                    else sleep(9); // 任务要求「浏览6s」，留足加载与计时余量
                     backToBean(9);
                 } else if ("立即领取".equals(p.act) || "去领取".equals(p.act) || "领取".equals(p.act) || "签到".equals(p.act)) {
                     bump("complete");
