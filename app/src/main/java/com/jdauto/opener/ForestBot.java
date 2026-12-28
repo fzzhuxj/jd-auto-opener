@@ -42,7 +42,9 @@ public class ForestBot {
     private static final double TH_REVIVE = 0.80, TH_REVIVE_CONFIRM = 0.75, TH_LINGJIANG = 0.70, TH_QUCHOUCJIANG = 0.75;
 
     private static final String[] TASK_KW = {"签到", "市集", "淘宝", "找不停", "果园", "快手", "逛一逛", "守护"};
-    private static final String[] SKIP_KW = {"兑换", "游戏", "消耗", "限时", "居民订单", "去下单", "今日头条"};
+    private static final String[] SKIP_KW = {"兑换", "游戏", "消耗", "限时", "居民订单", "去下单", "今日头条", "百度"};
+    /** 用户明确不做的外部跳转任务（今日头条、百度），标题漏读时按同行 OCR 兜底排除 */
+    private static final String[] EXCLUDED_APP_KW = {"今日头条", "百度"};
 
     private final JdAccessibilityService svc;
     private final Context ctx;
@@ -870,11 +872,13 @@ public class ForestBot {
         }
         if (includeLotteryTpl) {
             // 顶部「森林寻宝 → 去抽奖」在固定卡片右上角；列表里同名的「去抽奖」是小游戏，不能点
+            // 放在候选最前面，避免普通浏览任务耗尽轮次后寻宝线整个被漏掉
             Hit q = find(curImg, "btn_quchoujiang.png", TH_QUCHOUCJIANG);
-            if (q.found && q.y < 1500) out.add(new Btn("去抽奖", q.x, q.y));
-            else if (ocrHas(ocr, "森林寻宝")) {
-                out.add(new Btn("去抽奖", 1078, 1015));
-            }
+            boolean cardOcr = ocrHas(ocr, "森林寻宝") || (ocrHas(ocr, "寻宝") && ocrHas(ocr, "抽奖"));
+            android.util.Log.i("JdAutoBot", "[森林] 寻宝入口识别 tpl=" + q.found
+                    + " y=" + (int) q.y + " ocr=" + cardOcr);
+            if (q.found && q.y < 1500) out.add(0, new Btn("去抽奖", q.x, q.y));
+            else if (cardOcr) out.add(0, new Btn("去抽奖", 1078, 1015));
         }
         return out;
     }
@@ -933,11 +937,24 @@ public class ForestBot {
         }
     }
 
-    private boolean isToutiaoRow(List<OcrEngine.Line> ls, Btn cand) {
-        if (cand.title != null && cand.title.contains("今日头条")) return true;
+    /** 标题是否命中用户排除的外部跳转应用（容忍 OCR 错一个字，如「百度」被读成「百库」） */
+    private boolean titleHasExcluded(String s) {
+        if (s == null || s.isEmpty()) return false;
+        String c = cleanTitleKey(s);
+        for (String kw : EXCLUDED_APP_KW) {
+            if (s.contains(kw) || c.contains(kw)) return true;
+            for (int i = 0; i + kw.length() <= c.length(); i++) {
+                if (editDistanceLe(c.substring(i, i + kw.length()), kw, 1)) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isExcludedRow(List<OcrEngine.Line> ls, Btn cand) {
+        if (titleHasExcluded(cand.title)) return true;
         if (ls == null) return false;
         for (OcrEngine.Line l : ls) {
-            if (l.text.contains("今日头条") && Math.abs(l.cy() - cand.y) <= 130) return true;
+            if (Math.abs(l.cy() - cand.y) <= 130 && titleHasExcluded(l.text)) return true;
         }
         return false;
     }
@@ -1024,12 +1041,19 @@ public class ForestBot {
             }
             recoverFails = 0;
 
+            // 单抽结算页「恭喜抽中 / 收下奖励 / 继续抽奖」会盖在奖励弹窗上，
+            // 不关掉会让本轮误判「无新按钮」提前收工，把寻宝任务整条漏掉
+            if (lotteryDismissOnce(ls)) {
+                ls = lotteryOcrLines();
+                if (!isRewardPopupNow(ls)) continue;
+            }
+
             // 每轮奖励阶段最多进 2 次「森林寻宝」，避免任务做完后反复空进抽奖页
             List<Btn> btns = popupCurrentButtons(lotteryRuns < 2, ls);
             Btn pick = null;
             for (Btn cand : btns) {
-                // 用户明确不做今日头条：标题漏读时按同一行附近的「今日头条」字样兜底排除
-                if (isToutiaoRow(ls, cand)) continue;
+                // 用户明确不做今日头条、百度跳转：标题漏读时按同一行附近文字兜底排除
+                if (isExcludedRow(ls, cand)) continue;
                 String key = matchTriedKey(btnTries, cand);
                 boolean hasTitle = cand.title != null && !cleanTitleKey(cand.title).isEmpty();
                 int maxTry = hasTitle ? 2 : 1; // 空标题任务最多试一次，避免反复在外部页打转
@@ -1038,17 +1062,28 @@ public class ForestBot {
             }
 
             if (pick == null) {
-                StringBuilder sb = new StringBuilder();
-                for (Btn b : btns) sb.append(b.kind).append('@').append((int) b.y / 30).append(',');
-                String sig = sb.toString();
-                if (sig.equals(lastEmptySig) || emptyScrolls >= 10) {
-                    status("领奖弹窗已无新的可做按钮，结束领奖");
-                    break;
+                // 还没进过寻宝时先回弹窗顶部再找一次顶部「森林寻宝 → 去抽奖」卡片，防止漏掉整条线
+                if (lotteryRuns == 0 && !btnTries.containsKey("去抽奖")) {
+                    popupResetScroll();
+                    ls = lotteryOcrLines();
+                    List<Btn> topBtns = popupCurrentButtons(true, ls);
+                    for (Btn cand : topBtns) {
+                        if ("去抽奖".equals(cand.kind)) { pick = cand; btnTries.put("去抽奖", 1); break; }
+                    }
                 }
-                lastEmptySig = sig;
-                emptyScrolls++;
-                popupScrollDown();
-                continue;
+                if (pick == null) {
+                    StringBuilder sb = new StringBuilder();
+                    for (Btn b : btns) sb.append(b.kind).append('@').append((int) b.y / 30).append(',');
+                    String sig = sb.toString();
+                    if (sig.equals(lastEmptySig) || emptyScrolls >= 10) {
+                        status("领奖弹窗已无新的可做按钮，结束领奖");
+                        break;
+                    }
+                    lastEmptySig = sig;
+                    emptyScrolls++;
+                    popupScrollDown();
+                    continue;
+                }
             }
 
             lastEmptySig = null;
@@ -1185,8 +1220,8 @@ public class ForestBot {
             if (bs.contains("已") || bs.contains("中") || bs.contains("得") && bs.length() > 4) continue;
             OcrEngine.Line titleLine = lotteryMatchRowTitle(sorted, b);
             String ts = titleLine != null ? titleLine.text.trim() : bs;
-            // 用户明确不做今日头条；也不碰下单/购买/充值类
-            if (ts.contains("今日头条") || bs.contains("今日头条")) continue;
+            // 用户明确不做今日头条、百度跳转；也不碰下单/购买/充值类
+            if (titleHasExcluded(ts) || titleHasExcluded(bs)) continue;
             if (ts.contains("下单") || ts.contains("购买") || ts.contains("充值") || ts.contains("支付")) continue;
             String ck = cleanTitleKey(ts);
             if (ck.length() < 2) ck = cleanTitleKey(bs);
