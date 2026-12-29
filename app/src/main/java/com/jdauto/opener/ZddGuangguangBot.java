@@ -13,7 +13,9 @@ public class ZddGuangguangBot extends BaseTaskBot {
     private static final String[] SKIP_KW = {
             "玩一玩", "玩AI", "通过1关", "通过一关", "向僵尸开炮", "烧脑挪车", "掼蛋",
             "斗地主", "冲关", "消消", "挪车", "旅行", "邀请好友", "去下单", "买好物",
-            "百度", "桌面小组件", "PLUS会员"
+            "百度", "桌面小组件", "PLUS会员",
+            // 用户确认排除：下载京东健康 app 类任务
+            "京东健康", "下载京东", "下载APP", "下载app"
     };
     private static final String[] BROWSE_KW = {"浏览", "逛", "精选", "好物推荐", "每日领钱", "东东农场"};
 
@@ -148,17 +150,22 @@ public class ZddGuangguangBot extends BaseTaskBot {
     private boolean dismissZddPopup() {
         List<Item> os = blocks();
         String oj = txtOf(os);
-        // 主界面礼盒下方本来就有「明天继续来领」，不能把它当成连签弹窗去点右上叉
-        if (oj.contains("瓜分5千万京豆")) return false;
-        boolean signReward = oj.contains("连续签到奖励") || oj.contains("连签7天最高得");
-        boolean tomorrow = oj.contains("明天继续来领") || oj.contains("明天继续领奖") || oj.contains("坚持签到");
-        boolean hit = signReward || tomorrow;
-        if (!hit) {
-            String nj = txtOf(validNodes());
-            signReward = nj.contains("连续签到奖励") || nj.contains("连签7天最高得");
-            hit = signReward || nj.contains("明天继续来领") || nj.contains("明天继续领奖");
+        List<Item> ns = validNodes();
+        String nj = txtOf(ns);
+        // 弹窗盖在主界面上时，背景「瓜分5千万京豆」仍会被 OCR 读到，不能拿它当「没有弹窗」的依据
+        boolean signReward = oj.contains("连续签到奖励") || oj.contains("连签7天最高得")
+                || nj.contains("连续签到奖励") || nj.contains("连签7天最高得");
+        // 「明天继续来领」在主界面礼盒下方本来就有（屏幕上部），只有出现在弹窗区（下半屏）才算弹窗
+        boolean tomorrow = false;
+        for (Item o : os) {
+            String t = o.label.replace(" ", "");
+            if ((t.contains("明天继续来领") || t.contains("明天继续领奖") || t.contains("坚持签到"))
+                    && o.cy() >= 1300) {
+                tomorrow = true;
+                break;
+            }
         }
-        if (!hit) return false;
+        if (!signReward && !tomorrow) return false;
         // 领完奖后还会弹「明天继续来领」，那个红按钮不用点，只点右上叉关窗
         if (signReward) {
             for (Item o : os) {
@@ -170,9 +177,18 @@ public class ZddGuangguangBot extends BaseTaskBot {
                     return true;
                 }
             }
+            // OCR 偶发漏读「点击领奖」时用无障碍节点兜底
+            for (Item n : ns) {
+                String t = n.label.replace(" ", "");
+                if (t.contains("点击领奖") || t.equals("领取")) {
+                    status("【种豆得豆】领取连续签到奖励（节点）…");
+                    tapV(n.cx(), n.cy());
+                    sleep(1.8);
+                    return true;
+                }
+            }
         }
         status("【种豆得豆】关闭连续签到奖励弹窗…");
-        List<Item> ns = validNodes();
         for (Item n : ns) {
             String d = (n.desc == null ? "" : n.desc).replace(" ", "");
             String t = n.label.replace(" ", "");
@@ -247,12 +263,13 @@ public class ZddGuangguangBot extends BaseTaskBot {
         return s.contains("连续签到奖励") || s.contains("连签7天最高得");
     }
 
-    /** 误入小程序游戏页（创建角色/服务器选择/开始游戏）：返回键被拦截，必须清栈重开京东。 */
+    /** 误入小程序游戏页（创建角色/服务器选择/参加AI掼蛋赛）：返回键被拦截，必须清栈重开京东。 */
     private boolean inMiniGame() {
         if (!isJd()) return false;
         String s = txtOf(blocks());
         return s.contains("创建角色") || s.contains("服务器选择") || s.contains("选择服务器")
-                || s.contains("开始游戏") || s.contains("进入游戏");
+                || s.contains("开始游戏") || s.contains("进入游戏")
+                || s.contains("参加AI掼蛋") || s.contains("赢海量京豆");
     }
 
     private boolean backToTask(int maxPress) {
