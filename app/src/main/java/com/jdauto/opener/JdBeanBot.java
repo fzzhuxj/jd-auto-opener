@@ -2,6 +2,7 @@ package com.jdauto.opener;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,7 +41,9 @@ public class JdBeanBot extends BaseTaskBot {
                 // 与秒杀段同一张面板：用户确认排除的加购/领券类任务（需真实加购5件商品）
                 "领券享全场优惠", "浏览优选好物专场", "逛页面浏览商品", "浏览活动页商品",
                 "加购5款商品", "加购5个商品", "选择5个商品", "选擇5个商品", "挑选商品",
-                "5个商品", "5款商品", "浏览15秒", "加购", "选择5", "选擇5", "浏览会场并加购");
+                "5个商品", "5款商品", "浏览15秒", "加购", "选择5", "选擇5", "浏览会场并加购",
+                // 用户确认排除：下载京东健康 app 类任务
+                "京东健康", "下载京东");
         stats.put("browse", 0); stats.put("complete", 0); stats.put("scratch_card", 0);
         stats.put("scratched", 0); stats.put("skipped", 0);
     }
@@ -67,7 +70,9 @@ public class JdBeanBot extends BaseTaskBot {
     private boolean isBeanPage() {
         if (!pkg().contains(JD_PKG)) return false;
         String all = joinAll(sense());
-        return (all.contains("查看明细") && (all.contains("刮卡") || all.contains("京豆")))
+        // 京豆余额卡「4250京豆 / 可抵42.50元」是最稳的特征：「查看明细」「做任务解锁刮卡」OCR 常漏读
+        return all.contains("可抵") && all.contains("京豆")
+                || (all.contains("查看明细") && (all.contains("刮卡") || all.contains("京豆")))
                 || all.contains("做任务解锁刮卡");
     }
 
@@ -103,6 +108,7 @@ public class JdBeanBot extends BaseTaskBot {
                 sleep(1.0);
                 continue;
             }
+            if (dismissMyGuidePopup(nodes)) continue;
             boolean acted = false;
             for (String kw : POPUP_KWS) {
                 Pos pos = findItem(nodes, kw, false);
@@ -117,6 +123,39 @@ public class JdBeanBot extends BaseTaskBot {
         }
     }
 
+    /** 京豆页「从【我的】-【京豆】进入」引导弹窗：点「前往【我的】页面」完成引导，再从「我的」重进就不再弹。 */
+    private boolean dismissMyGuidePopup(List<Item> nodes) {
+        String all = joinAll(nodes);
+        boolean hit = all.contains("前往【我的】") || all.contains("前往[我的]")
+                || all.contains("从【我的】") || all.contains("从[我的]")
+                || all.contains("每天最高得88京豆");
+        if (!hit) return false;
+        for (Item it : nodes) {
+            if (!it.valid()) continue;
+            String t = it.label.replace(" ", "");
+            String d = (it.desc == null ? "" : it.desc).replace(" ", "");
+            if ((d.equalsIgnoreCase("close") || d.contains("关闭") || t.equals("×") || t.equals("X"))
+                    && it.cx() > 900 && it.cy() < 1000) {
+                tapV(it.cx(), it.cy());
+                sleep(1.2);
+                return true;
+            }
+        }
+        Pos go = findItem(nodes, "前往【我的】页面", false);
+        if (go == null) go = findItem(nodes, "前往[我的]页面", false);
+        if (go == null) go = findItem(nodes, "前往【我的】", false);
+        if (go != null) {
+            status("【京豆】点「前往我的页面」完成引导…");
+            tapV(go.x, go.y);
+            sleep(2.0);
+            return true;
+        }
+        status("【京豆】关闭「前往我的页面」引导弹窗…");
+        back();
+        sleep(1.2);
+        return true;
+    }
+
     private boolean ensureJd() {
         if (!pkg().contains(JD_PKG)) {
             status("正在拉起京东…");
@@ -125,7 +164,10 @@ public class JdBeanBot extends BaseTaskBot {
     }
 
     private boolean navigateToBean() {
-        if (!pkg().contains(JD_PKG)) return false;
+        if (!pkg().contains(JD_PKG)) {
+            if (!ensureJd()) return false;
+            sleep(2.0);
+        }
         dismissCouponRetention();
         List<Item> nodes = sense();
         Pos me = null;
@@ -150,7 +192,9 @@ public class JdBeanBot extends BaseTaskBot {
         nodes = sense();
         List<Pos> cands = new ArrayList<>();
         for (Item it : nodes) {
-            if (it.label.contains("京豆") && it.y1 > VH * 0.1 && it.y1 < VH * 0.45 && it.valid()) {
+            // 加屏内坐标限制：OCR 偶发把「京豆」读出几万的屏外 x，白等 2 秒还会刷屏
+            if (it.label.contains("京豆") && it.y1 > VH * 0.1 && it.y1 < VH * 0.45 && it.valid()
+                    && it.cx() > 0 && it.cx() < VW && it.cy() > 0 && it.cy() < VH) {
                 cands.add(new Pos(it.cx(), it.cy()));
             }
         }
@@ -173,13 +217,13 @@ public class JdBeanBot extends BaseTaskBot {
 
     private boolean backToBean(int maxSteps) {
         checkSecurity();
-        if (isBeanPage()) { closePopups(); return true; }
+        if (isBeanPage()) { closePopups(); if (isBeanPage()) return true; }
         for (int step = 0; step < maxSteps; step++) {
             checkStop();
             if (!pkg().contains(JD_PKG) && !ensureJd()) continue;
             checkSecurity();
             if (dismissCouponRetention()) {
-                if (isBeanPage()) { closePopups(); return true; }
+                if (isBeanPage()) { closePopups(); if (isBeanPage()) return true; continue; }
                 continue;
             }
             if (isGamePage()) {
@@ -195,14 +239,14 @@ public class JdBeanBot extends BaseTaskBot {
                 sleep(2.0);
                 continue;
             }
-            if (isBeanPage()) { closePopups(); return true; }
+            if (isBeanPage()) { closePopups(); if (isBeanPage()) return true; continue; }
             List<Item> nodes = sense();
             boolean hasMineBottom = false;
             for (Item it : nodes) {
                 if (it.label.contains("我的") && it.y1 > VH * 0.85) { hasMineBottom = true; break; }
             }
             if (hasMineBottom) {
-                if (navigateToBean()) { closePopups(); return true; }
+                if (navigateToBean()) { closePopups(); if (isBeanPage()) return true; }
             }
             back();
             sleep(1.0);
@@ -213,7 +257,7 @@ public class JdBeanBot extends BaseTaskBot {
             closePopups();
             if (isBeanPage()) return true;
             for (int k = 0; k < 3; k++) {
-                if (navigateToBean()) { closePopups(); return true; }
+                if (navigateToBean()) { closePopups(); if (isBeanPage()) return true; }
                 dismissCouponRetention();
                 back();
                 sleep(1.0);
@@ -239,7 +283,8 @@ public class JdBeanBot extends BaseTaskBot {
 
     private List<Pending> getPending(List<Item> nodes) {
         LinkedHashMap<String, Integer> prio = new LinkedHashMap<>();
-        prio.put("去刮卡", 0); prio.put("去浏览", 0); prio.put("点2个商品", 0); prio.put("逛一逛", 0);
+        prio.put("去刮卡", 0); prio.put("去浏览", 0); prio.put("逛一逛", 0);
+        // 「点2个商品」是主页右下角悬浮球（领3京豆 点2个商品），不是面板任务行，点它只会原地循环
         // 「去完成」几乎都是小游戏/订阅/桌面小组件，安全边界内一律不做
         prio.put("立即领取", 3); prio.put("去领取", 3); prio.put("领取", 3); prio.put("签到", 3);
 
@@ -249,7 +294,10 @@ public class JdBeanBot extends BaseTaskBot {
             String t = it.label;
             if (t.length() > 12) continue;
             double cx = it.cx(), cy = it.cy();
-            if (cx < VW * 0.72 || cx > VW || cy < 0 || cy > VH) continue;
+            // 只认面板列表区（第一行约 y=1535），主页元素/顶部浮层不算
+            if (cx < VW * 0.72 || cx > VW || cy < 1400 || cy > VH) continue;
+            // 悬浮球「领3京豆 点2个商品」本身不能当任务动作
+            if (t.contains("个商品") || (t.contains("点") && t.contains("商品"))) continue;
             String act = null;
             for (Map.Entry<String, Integer> e : prio.entrySet()) {
                 if (t.contains(e.getKey())) { act = e.getKey(); break; }
@@ -264,6 +312,9 @@ public class JdBeanBot extends BaseTaskBot {
             if (t.contains("日历")) continue;
             if (name.contains("天天刮京豆") || name.contains("天天领豆")
                     || name.contains("秒杀×") || name.contains("秒杀x")) continue;
+            // 悬浮球盖住面板按钮时，OCR 会把旁边主页分类栏（京豆抵现金 临期低价 生鲜 粮油）拼进任务名
+            if (name.contains("临期低价") || name.contains("粮油") || name.contains("生鲜")
+                    || name.contains("日用")) continue;
             boolean skip = false;
             for (String kw : skipKeywords) {
                 if (name.contains(kw) || t.contains(kw)) { skip = true; break; }
@@ -342,9 +393,25 @@ public class JdBeanBot extends BaseTaskBot {
 
     /** 真正点开「做任务解锁京豆刮卡」弹窗；绝不能把主页红按钮上的文字当成弹窗已打开。 */
     private boolean openPanel() {
-        closePopups();
+        int navTries = 0;
         for (int i = 0; i < 6; i++) {
             checkStop();
+            if (!pkg().contains(JD_PKG)) {
+                if (!ensureJd()) break;
+                sleep(2.0);
+            }
+            closePopups();
+            // 关引导弹窗时可能退回「我的」页，需要重新进京豆页再找入口
+            if (!isBeanPage()) {
+                for (int w = 0; w < 3 && !isBeanPage(); w++) sleep(1.2); // OCR 偶发空帧/页面加载中
+                if (!isBeanPage()) {
+                    String sc = joinAll(ocr());
+                    android.util.Log.i("JdAutoBot", "[京豆] openPanel 不在京豆页 pkg=" + pkg()
+                            + " screen=" + sc.substring(0, Math.min(180, sc.length())));
+                    status("【京豆】不在京豆页，重新进入…");
+                    if (navTries++ < 2 && navigateToBean()) continue;
+                }
+            }
             List<Item> screen = ocr(); // 只认屏幕像素，避免背景隐藏节点误判
             // 已经打开任务弹窗（右侧出现「去浏览 / 去刮卡」按钮）
             if (panelShown(screen)) return true;
@@ -359,9 +426,9 @@ public class JdBeanBot extends BaseTaskBot {
                 if (panelShown(after)) return true;
             } else {
                 closePopups();
-                if (i % 2 == 0) swipeV(VW * 0.5, VH * 0.55, VW * 0.5, VH * 0.85, 350);
-                else swipeV(VW * 0.5, VH * 0.85, VW * 0.5, VH * 0.55, 350);
-                sleep(0.9);
+                // 页面可能滚进「京豆抵现金」商品流把「全部任务」顶出屏幕，下拉回顶再找入口
+                swipeV(VW * 0.5, VH * 0.25, VW * 0.5, VH * 0.80, 400);
+                sleep(1.0);
             }
         }
         return panelShown(ocr());
@@ -446,8 +513,7 @@ public class JdBeanBot extends BaseTaskBot {
             if (!backToBean(9)) { status("【京豆任务】无法进入京豆页"); return 1; }
             status("【京豆任务】已进入京豆页，开始循环（跳过小游戏/桌面小组件）");
 
-            String lastKey = null;
-            int repeat = 0;
+            Map<String, Integer> attempts = new HashMap<>();
             for (int rnd = 0; rnd < maxRounds; rnd++) {
                 checkStop();
                 checkSecurity();
@@ -456,7 +522,13 @@ public class JdBeanBot extends BaseTaskBot {
                 if (n > 0) status("【京豆】" + rnd + " 轮：刮开 " + n + " 张刮卡");
 
                 if (!backToBean(9)) { status("【京豆】无法回到京豆页，结束本轮模块"); break; }
-                if (!openPanel()) { status("【京豆】无法打开全部任务面板，结束本模块"); break; }
+                if (!openPanel()) {
+                    status("【京豆】首次未打开任务面板，返回重试…");
+                    if (!backToBean(9) || !openPanel()) {
+                        status("【京豆】无法打开全部任务面板，结束本模块");
+                        break;
+                    }
+                }
 
                 List<Pending> pending = collectPending();
                 if (pending.isEmpty()) {
@@ -468,8 +540,8 @@ public class JdBeanBot extends BaseTaskBot {
                 Pending p = pending.get(0);
                 // 用任务名做重复判定：面板每次滚到同一任务时 y 会变，按 y 做 key 永远累计不到 repeat
                 String key = p.act + "@" + p.name.substring(0, Math.min(14, p.name.length())).trim();
-                repeat = key.equals(lastKey) ? repeat + 1 : 0;
-                lastKey = key;
+                // 全局计数：两个任务交替出现时相邻比较会一直重置，同一任务第 3 次出现仍没做完就拉黑
+                int repeat = attempts.merge(key, 1, Integer::sum) - 1;
                 if (repeat >= 2) {
                     String kw = p.name.substring(0, Math.min(24, p.name.length())).trim();
                     if (!kw.isEmpty() && !skipKeywords.contains(kw)) skipKeywords.add(kw);

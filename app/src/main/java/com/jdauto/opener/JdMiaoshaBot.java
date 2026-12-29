@@ -18,7 +18,9 @@ public class JdMiaoshaBot extends BaseTaskBot {
             // 用户确认排除：需真实加购/桌面小组件的同类任务
             "领券享全场优惠", "浏览优选好物专场", "逛页面浏览商品", "浏览活动页商品",
             "加购5款商品", "加购5个商品", "选择5个商品", "选擇5个商品", "挑选商品",
-            "5个商品", "5款商品", "浏览15秒", "加购", "选择5", "选擇5"
+            "5个商品", "5款商品", "浏览15秒", "加购", "选择5", "选擇5", "浏览会场并加购",
+            // 用户确认排除：下载京东健康 app 类任务
+            "京东健康", "下载京东"
     };
     private static final String[] ALLOW_BROWSE_KW = {
             "双签领豆", "浏览页面", "浏览优选", "逛", "看看", "精选",
@@ -263,16 +265,20 @@ public class JdMiaoshaBot extends BaseTaskBot {
                 bs = ocr();
             }
             Pos p = findText(bs, "赚更多京豆", false);
-            // 「赚更多京豆」是图片文字，OCR 偶发漏读；只要确认在京东且不在首页/天天领豆，按签到卡实测坐标兜底
-            if (p == null && isJd() && !onJdHome()) p = new Pos(289, 834);
+            // 「赚更多京豆」是图片文字，OCR 偶发漏读；只有确认在秒杀页/签到卡区域才用实测坐标兜底，
+            // 否则在商品流里点固定坐标会点进商品页
+            boolean cardArea = onMiaoshaPage(bs) || has(bs, "天天领豆") || has(bs, "签到领京豆")
+                    || has(bs, "连签");
+            if (p == null && isJd() && !onJdHome() && cardArea) p = new Pos(289, 834);
             if (p != null) {
                 status("【秒杀京豆】点击「赚更多京豆」进入天天领豆 (" + (int) p.x + "," + (int) p.y + ")…");
                 tapV(p.x, p.y);
                 sleep(5);
                 if (openTaskPanel()) return true;
-                // 点空了或页面还在加载：留在秒杀页就重试，绝不点一次失败就放弃整段
+                // 点空了或页面还在加载：退回秒杀页再重试，绝不在商品流里继续点固定坐标
                 android.util.Log.i("JdAutoBot", "[秒杀] 点「赚更多京豆」后未进面板，第 " + (i + 1) + " 次重试");
-                sleep(2.0);
+                back();
+                sleep(1.5);
                 continue;
             }
             if (onJdHome()) return false; // 真的退回首页了才停，别再 back 把京东退到桌面
@@ -527,16 +533,6 @@ public class JdMiaoshaBot extends BaseTaskBot {
             double cx = b.cx(), cy = b.cy();
             // 只认面板列表区（y>=1450）的右侧按钮；主页任务卡「待刮卡+1」(y≈735) 不是动作行
             if (cx < VW * 0.60 || cx > VW || cy < 1450 || cy > VH || t.length() > 14) continue;
-            String act = null;
-            for (String a : acts) if (t.contains(a)) { act = a; break; }
-            // OCR 偶发把「去浏览」读成「去测览/去流览」，只容错「去X」短文案，绝不把「待刮卡+1」当动作
-            if (act == null && t.length() <= 6 && t.startsWith("去")) {
-                if (t.contains("浏览")) act = "去浏览";
-                else if (t.contains("刮卡")) act = "去刮卡";
-            }
-            if (act == null) continue;
-            String posKey = act + "@" + ((int) cx / 45) + "," + ((int) cy / 45);
-            if (!seen.add(posKey)) continue;
             // 收集本行左侧所有文字（标题+副标题），行距约 210，±120 不会串到相邻行；
             // 任务名 OCR 会读花，排除词（加购5款商品/浏览15秒/选择5个商品）在副标题里必须一起带上
             List<Item> near = new ArrayList<>();
@@ -549,6 +545,26 @@ public class JdMiaoshaBot extends BaseTaskBot {
                 if (names.length() > 0) names.append(" ");
                 names.append(x.label);
             }
+            String act = null;
+            for (String a : acts) if (t.contains(a)) { act = a; break; }
+            // OCR 偶发把「去浏览」读成「去测览/去流览」，只容错「去X」短文案，绝不把「待刮卡+1」当动作
+            if (act == null && t.length() <= 6 && t.startsWith("去")) {
+                if (t.contains("浏览")) act = "去浏览";
+                else if (t.contains("刮卡")) act = "去刮卡";
+            }
+            // OCR 偶发把「去浏览」读成「云闪见」等完全不相干的短词（如首行「双签领豆」）：
+            // 若左侧确实是任务副标题（浏览页面/浏览6s/刮卡+1次），右侧又不是商品流词，按「去浏览?」兼容处理
+            if (act == null && t.length() >= 2 && t.length() <= 5
+                    && !t.contains("已") && !t.contains("抢") && !t.contains("拍")
+                    && !t.contains("¥") && !t.contains("折") && !t.contains("付") && !t.contains("元")) {
+                String nt = names.toString();
+                if (nt.contains("刮卡+1次") || nt.contains("浏览页面") || nt.contains("浏览6s")) {
+                    act = "去浏览?";
+                }
+            }
+            if (act == null) continue;
+            String posKey = act + "@" + ((int) cx / 45) + "," + ((int) cy / 45);
+            if (!seen.add(posKey)) continue;
             rows.add(new Row(names.toString(), act, cx, cy));
         }
         Collections.sort(rows, (a, b) -> Double.compare(a.y, b.y));
@@ -561,13 +577,18 @@ public class JdMiaoshaBot extends BaseTaskBot {
         return s.length() > 14 ? s.substring(0, 14) : s;
     }
 
+    /** 去重键带上动作：同一任务从「去浏览」变成「去刮卡」后要继续做，不能按名字一刀切挡掉。 */
+    private String doneKey(Row r) {
+        return r.act + "|" + taskKey(r.name);
+    }
+
     /** 安全边界：只做明确的「去浏览 / 去刮卡」，「去完成」几乎都是小游戏/邀请/下单，一律不碰。 */
     private List<Row> todoFrom(List<Row> rows, Set<String> doneNames) {
         List<Row> todo = new ArrayList<>();
         for (Row r : rows) {
             if (containsAny(r.name, SKIP_KW) || containsAny(r.act, SKIP_KW)) continue;
-            if (("去浏览".equals(r.act) || "去刮卡".equals(r.act))
-                    && !doneNames.contains(taskKey(r.name))) todo.add(r);
+            if (("去浏览".equals(r.act) || "去刮卡".equals(r.act) || "去浏览?".equals(r.act))
+                    && !doneNames.contains(doneKey(r))) todo.add(r);
         }
         return todo;
     }
@@ -633,6 +654,23 @@ public class JdMiaoshaBot extends BaseTaskBot {
             }
             List<Row> todo = todoFrom(panelRows(frame), doneNames);
             if (todo.isEmpty()) {
+                // 面板是 H5 弹窗，会记住上次滚动位置，打开时不一定在顶部：
+                // 先滑回顶部再从上往下翻，否则只往下翻会漏掉上方没做的任务（如「双签领豆」）
+                String upSig = "";
+                for (int t = 0; t < 6; t++) {
+                    checkStop();
+                    swipeV(VW * 0.5, VH * 0.58, VW * 0.5, VH * 0.86, 450);
+                    sleep(0.9);
+                    frame = ocr();
+                    if (!panelVisibleIn(frame)) break;
+                    List<Row> upTodo = todoFrom(panelRows(frame), doneNames);
+                    if (!upTodo.isEmpty()) { todo = upTodo; break; }
+                    String us = joinAll(frame);
+                    if (us.equals(upSig)) break; // 画面不变说明已到顶
+                    upSig = us;
+                }
+            }
+            if (todo.isEmpty()) {
                 // 面板内一路往下翻，绝不点「全部任务」把列表滚回顶部；连续 3 次画面不变才算到底
                 String prevSig = "";
                 int sameBottom = 0;
@@ -678,16 +716,26 @@ public class JdMiaoshaBot extends BaseTaskBot {
             String shortName = r.name.substring(0, Math.min(20, r.name.length()));
             if (containsAny(r.name, SKIP_KW)) {
                 status("【秒杀京豆】安全边界跳过：" + shortName);
-                if (!r.name.isEmpty()) doneNames.add(taskKey(r.name));
+                if (!r.name.isEmpty()) doneNames.add(doneKey(r));
                 statSkip++;
                 continue;
             }
 
             status("【秒杀京豆】第 " + (rnd + 1) + " 轮 [" + r.act + "] " + shortName);
             tapV(r.x, r.y);
-            if ("去浏览".equals(r.act)) {
+            if ("去浏览".equals(r.act) || "去浏览?".equals(r.act)) {
                 statBrowse++;
                 sleep(2.5);
+                // 读花按钮也可能是「去刮卡」：若落地直接出现「立即刮卡」就先刮掉
+                if ("去浏览?".equals(r.act)) {
+                    Pos sc = findText(ocr(), "立即刮卡", false);
+                    if (sc != null) {
+                        status("【秒杀京豆】读花按钮进入刮卡…");
+                        tapV(sc.x, sc.y);
+                        sleep(2.5);
+                        statScratch++;
+                    }
+                }
                 // 「双签领豆」等落地页会弹「恭喜您获得…礼包 / 立即领取」，必须点掉才解锁刮卡次数
                 for (int k = 0; k < 3; k++) {
                     List<Item> cur = ocr();
@@ -732,7 +780,7 @@ public class JdMiaoshaBot extends BaseTaskBot {
                 Pos p = findText(bs, "全部任务", true);
                 if (p != null && tapPanelEntry(p)) { /* 已等待面板展开 */ }
             }
-            if (!r.name.isEmpty()) doneNames.add(taskKey(r.name));
+            if (!r.name.isEmpty()) doneNames.add(doneKey(r));
         }
         status("【秒杀京豆】达到最大轮数，结束（" + statStr() + "）");
         return 0;
