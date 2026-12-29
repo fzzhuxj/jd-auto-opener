@@ -1,5 +1,16 @@
 package com.jdauto.opener;
 
+import android.graphics.Bitmap;
+
+import org.opencv.android.OpenCVLoader;
+import org.opencv.android.Utils;
+import org.opencv.core.Core;
+import org.opencv.core.Mat;
+import org.opencv.core.MatOfPoint;
+import org.opencv.core.Rect;
+import org.opencv.core.Scalar;
+import org.opencv.imgproc.Imgproc;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -11,6 +22,7 @@ import java.util.regex.Pattern;
 /** 移植 alipay_farm_bot.py：支付宝芭芭农场「做任务集肥料」列表 + 「做任务得抽奖机会」页。 */
 public class AlipayFarmBot extends BaseTaskBot {
     private static final String ALIPAY_PKG = "com.eg.android.AlipayGphone";
+    private static boolean cvReady = false;
     private static final Pattern P_TEN = Pattern.compile("[（(](\\d+)\\s*/\\s*10[）)]");
 
     private static final String[] SKIP_KEYWORDS = {
@@ -280,17 +292,190 @@ public class AlipayFarmBot extends BaseTaskBot {
         }
     }
 
+    /** 橙色「领取」按钮颜色+矩形检测：白字橙底，无障碍节点与 OCR 都常漏读，按颜色最可靠。 */
+    private List<Item> orangeClaimButtons() {
+        List<Item> out = new ArrayList<>();
+        if (!cvReady) {
+            try { cvReady = OpenCVLoader.initLocal(); } catch (Exception ignored) {}
+            if (!cvReady) return out;
+        }
+        Bitmap bmp = shotScaled();
+        if (bmp == null) return out;
+        Mat rgba = null, hsv = null, mask = null;
+        try {
+            rgba = new Mat();
+            Utils.bitmapToMat(bmp, rgba);
+            hsv = new Mat();
+            Imgproc.cvtColor(rgba, hsv, Imgproc.COLOR_RGBA2RGB);
+            Imgproc.cvtColor(hsv, hsv, Imgproc.COLOR_RGB2HSV);
+            mask = new Mat();
+            Core.inRange(hsv, new Scalar(10, 120, 180), new Scalar(28, 255, 255), mask);
+            List<MatOfPoint> cnts = new ArrayList<>();
+            Imgproc.findContours(mask, cnts, new Mat(), Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE);
+            double sx = VW / (double) bmp.getWidth(), sy = VH / (double) bmp.getHeight();
+            for (MatOfPoint c : cnts) {
+                Rect r = Imgproc.boundingRect(c);
+                int w = (int) (r.width * sx), h = (int) (r.height * sy);
+                int x1 = (int) (r.x * sx), y1 = (int) (r.y * sy);
+                int cx = x1 + w / 2, cy = y1 + h / 2;
+                if (w >= 180 && w <= 280 && h >= 60 && h <= 115
+                        && cx > 900 && cy >= 950 && cy <= VH - 60) {
+                    // 实心橙底「领取」内部橙色占比约 0.83；描边「继续玩 / 更多肥料」约 0.22
+                    Mat inner = null;
+                    try {
+                        inner = new Mat(mask, new Rect(r.x + r.width / 5, r.y + r.height / 4,
+                                r.width * 3 / 5, r.height / 2));
+                        double ratio = inner.total() > 0 ? Core.countNonZero(inner) / (double) inner.total() : 0;
+                        if (ratio > 0.6) out.add(new Item("领取", "", x1, y1, x1 + w, y1 + h, false));
+                    } finally {
+                        if (inner != null) inner.release();
+                    }
+                }
+            }
+        } catch (Exception ignored) {} finally {
+            if (rgba != null) rgba.release();
+            if (hsv != null) hsv.release();
+            if (mask != null) mask.release();
+            bmp.recycle();
+        }
+        return out;
+    }
+
+    /** 面板绿色标题栏「做任务集肥料」是否可见（节点/OCR 漏读时的颜色兜底）。 */
+    private boolean panelTitleVisible() {
+        if (findText(uiNodes(), "关闭做任务集肥料弹窗") != null
+                || findText(ocr(), "做任务集肥料") != null) return true;
+        if (!cvReady) return false;
+        Bitmap bmp = shotScaled();
+        if (bmp == null) return false;
+        Mat rgba = null, hsv = null, sub = null, mask = null;
+        try {
+            double sx = bmp.getWidth() / (double) VW, sy = bmp.getHeight() / (double) VH;
+            rgba = new Mat();
+            Utils.bitmapToMat(bmp, rgba);
+            hsv = new Mat();
+            Imgproc.cvtColor(rgba, hsv, Imgproc.COLOR_RGBA2RGB);
+            Imgproc.cvtColor(hsv, hsv, Imgproc.COLOR_RGB2HSV);
+            sub = new Mat(hsv, new Rect((int) (350 * sx), (int) (860 * sy),
+                    (int) (600 * sx), (int) (120 * sy)));
+            mask = new Mat();
+            Core.inRange(sub, new Scalar(45, 90, 100), new Scalar(95, 255, 255), mask);
+            return mask.total() > 0 && Core.countNonZero(mask) / (double) mask.total() > 0.20;
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            if (rgba != null) rgba.release();
+            if (hsv != null) hsv.release();
+            if (sub != null) sub.release();
+            if (mask != null) mask.release();
+            bmp.recycle();
+        }
+    }
+
+    /** 收集当前屏面板区所有橙色「领取」按钮：颜色检测优先，无障碍节点与 OCR 兜底并按 y 去重。 */
+    private List<Item> visibleClaimButtons() {
+        List<Item> out = new ArrayList<>();
+        // 必须确认「做任务集肥料」面板打开，否则农场主页的橙色按钮会被误当领取点掉
+        if (!panelTitleVisible()) return out;
+        out.addAll(orangeClaimButtons());
+        for (Item b : uiNodes()) {
+            if ("领取".equals(b.label) && b.cx() > 900 && b.cy() >= 950 && b.cy() <= VH - 60) out.add(b);
+        }
+        for (Item b : ocr()) {
+            String s = b.label.replace(" ", "");
+            if (b.cx() <= 900 || b.cy() < 950 || b.cy() > VH - 60) continue;
+            if (!s.contains("领取") || s.contains("已领取") || s.contains("领肥料") || s.contains("去领取")) continue;
+            out.add(b);
+        }
+        List<Item> merged = new ArrayList<>();
+        for (Item b : out) {
+            boolean dup = false;
+            for (Item t : merged) if (Math.abs(t.cy() - b.cy()) < 60) { dup = true; break; }
+            if (!dup) merged.add(b);
+        }
+        Collections.sort(merged, (a, b) -> Double.compare(a.cy(), b.cy()));
+        return merged;
+    }
+
+    /** 领掉当前屏所有「领取」按钮（带二次重试，防止点空/被悬浮球挡住）。 */
     private int claimAllVisible() {
         if (!isAlipay()) return 0;
-        List<Item> bl = ocr();
-        List<Item> targets = new ArrayList<>();
-        for (Item b : bl) if ("领取".equals(b.label) && b.cx() > 900) targets.add(b);
-        for (Item b : targets) {
+        int n = 0;
+        for (Item b : visibleClaimButtons()) {
             checkStop();
             tapV(b.cx(), b.cy());
-            sleep(2.0);
+            sleep(1.3);
+            boolean still = false;
+            for (Item c : visibleClaimButtons()) if (Math.abs(c.cy() - b.cy()) < 60) { still = true; break; }
+            if (still) {
+                tapV(b.cx(), b.cy());
+                sleep(1.3);
+            }
+            n++;
         }
-        return targets.size();
+        return n;
+    }
+
+    /** 逐屏把整个「做任务集肥料」列表里的「领取」全部领掉，回顶再复查一遍。 */
+    private int claimAllScreens() {
+        int total = 0;
+        Set<Integer> stuck = new HashSet<>();
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass == 1) upToTop(10);
+            for (int page = 0; page < 10; page++) {
+                checkStop();
+                if (!isAlipay()) break;
+                List<Item> btns = visibleClaimButtons();
+                for (Item b : btns) {
+                    int key = (int) (b.cy() / 60);
+                    if (stuck.contains(key)) continue;
+                    tapV(b.cx(), b.cy());
+                    sleep(1.2);
+                    boolean still = false;
+                    for (Item c : visibleClaimButtons()) if (Math.abs(c.cy() - b.cy()) < 60) { still = true; break; }
+                    if (still) {
+                        tapV(b.cx(), b.cy());
+                        sleep(1.2);
+                        still = false;
+                        for (Item c : visibleClaimButtons()) if (Math.abs(c.cy() - b.cy()) < 60) { still = true; break; }
+                    }
+                    if (still) stuck.add(key);
+                    else total++;
+                    dismissChallengeReward();
+                }
+                if (!panelTitleVisible()) ensureFarmTaskList(4);
+                swipeVertical(2200, 900, 420, 0.9);
+            }
+        }
+        if (total > 0) status("【支付宝农场】领取按钮已领 " + total + " 次");
+        return total;
+    }
+
+    /** 关闭「恭喜获得xxx肥 / 开心收下」领奖弹窗（挑战横幅领取后弹出）。 */
+    private void dismissChallengeReward() {
+        for (int i = 0; i < 3; i++) {
+            checkStop();
+            List<Item> bl = ocr();
+            boolean reward = findText(bl, "恭喜获得", "开心收下") != null;
+            if (!reward) return;
+            Item btn = findText(bl, 100, 1180, 1600, 2200, "开心收下");
+            status("【支付宝农场】领取挑战奖励…");
+            if (btn != null) tapV(btn.cx(), btn.cy());
+            else tapV(640, 1836);
+            sleep(1.8);
+        }
+    }
+
+    /** 面板上方「挑战失败送你200肥 / 领取」横幅按钮同样要领。 */
+    private void claimBanner() {
+        if (!isAlipay()) return;
+        Item b = findText(uiNodes(), 900, 1280, 650, 860, "领取");
+        if (b == null) b = findText(ocr(), 900, 1280, 650, 860, "领取");
+        if (b == null) return;
+        status("【支付宝农场】领取挑战横幅奖励…");
+        tapV(b.cx(), b.cy());
+        sleep(2.0);
+        dismissChallengeReward();
     }
 
     private void runBrowseClaim() {
@@ -392,6 +577,8 @@ public class AlipayFarmBot extends BaseTaskBot {
             }
             if (!progress) break;
         }
+        upToTop(6);
+        claimAllScreens();
         status("【支付宝农场】任务列表处理完毕");
     }
 
@@ -469,9 +656,8 @@ public class AlipayFarmBot extends BaseTaskBot {
             status("【支付宝农场】未能进入农场任务列表，结束本模块");
             return 1;
         }
-        Item topClaim = null;
-        for (Item b : ocr()) if ("领取".equals(b.label) && b.cx() >= 900 && b.cy() >= 900 && b.cy() <= 1200) { topClaim = b; break; }
-        if (topClaim != null) tapItem(topClaim, 2.0);
+        claimBanner();
+        claimAllScreens();
         runTaskList();
         upToTop(6);
         Item b = findText(ocr(), 0, 1280, 300, 600, "做任务领肥挑战");

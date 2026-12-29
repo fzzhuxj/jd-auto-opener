@@ -112,14 +112,15 @@ public class AlipayManorDrawBot extends BaseTaskBot {
         return false;
     }
 
-    private boolean closePromoPopup() {
+    /** 点左上角「IP抽抽乐」时弹出的「限定装扮来啦 / 去看看」宣传弹窗，点「去看看」直接进抽抽乐。 */
+    private boolean enterViaPromo() {
         List<Item> bl = ocr();
-        if (findText(bl, "限定装扮来啦", "解锁龙江冰雪奇遇") != null && findText(bl, "去看看") != null) {
-            tapV(616, 2178);
-            sleep(2.0);
-            return true;
-        }
-        return false;
+        if (findText(bl, "限定装扮来啦", "解锁龙江冰雪奇遇") == null) return false;
+        Item go = findText(bl, 100, 1000, 1500, 2000, "去看看");
+        status("【庄园抽抽乐】点宣传弹窗「去看看」进入…");
+        tapV(go != null ? go.cx() : 653, go != null ? go.cy() : 1773);
+        sleep(4.5);
+        return findText(ocr(), "立即抽奖", "一键连抽") != null;
     }
 
     private boolean enterManor() {
@@ -137,7 +138,6 @@ public class AlipayManorDrawBot extends BaseTaskBot {
             return false;
         }
         sleep(4.5);
-        closePromoPopup();
         List<Item> after = ocr();
         List<Item> afterNodes = uiNodes();
         // 庄园页左上角标题是稳定原生节点，比底部按钮识图更可靠（首页的蚂蚁庄园入口在右上角，不会误匹配）
@@ -148,11 +148,24 @@ public class AlipayManorDrawBot extends BaseTaskBot {
     }
 
     private boolean enterChouchoule() {
+        // 已在抽抽乐页
+        if (findText(ocr(), "立即抽奖", "一键连抽") != null) return true;
+        // 弹窗「限定装扮来啦 / 去看看」本身就是抽抽乐入口
+        if (enterViaPromo()) return true;
+        // 庄园左上角「IP抽抽乐」图标（主页中部抽抽乐图标常消失，此入口稳定；点后会再弹宣传弹窗）
+        Item ip = findText(ocr(), 0, 350, 400, 800, "IP抽抽乐");
+        if (ip != null) {
+            status("【庄园抽抽乐】点左上角「IP抽抽乐」…");
+            tapV(ip.cx(), ip.cy());
+            sleep(2.5);
+            if (enterViaPromo()) return true;
+        }
         List<Item> bl = ocr();
         Item b = findText(bl, 0, 1280, 1100, 1600, "抽抽乐");
         if (b != null) { tapV(b.cx(), b.cy()); sleep(4.0); }
         else { tapV(467, 1322); sleep(4.0); }
 
+        if (enterViaPromo()) return true;
         List<Item> bl2 = ocr();
         Item b2 = findText(bl2, 0, 1280, 2000, 2500, "抽抽乐");
         if (b2 != null) { tapV(b2.cx(), b2.cy() - 120); sleep(4.5); }
@@ -188,7 +201,7 @@ public class AlipayManorDrawBot extends BaseTaskBot {
 
     private int chances() {
         List<Item> bl = ocr();
-        Item b = findText(bl, 0, 1280, 0, 200, "还剩");
+        Item b = findText(bl, "还剩");
         if (b != null) {
             String t = b.label.replace("O", "0").replace("o", "0").replace("口", "0");
             Matcher m = P_NUM.matcher(t);
@@ -273,22 +286,24 @@ public class AlipayManorDrawBot extends BaseTaskBot {
 
     private void doDraw() {
         topOfPage(5);
-        List<Item> bl = ocr();
-        Item b = findText(bl, 0, 1280, 1300, 1900, "立即抽奖");
-        if (b == null) b = findText(bl, 0, 1280, 0, 500, "立即抽奖");
-        if (b == null) { status("【庄园抽抽乐】未找到「立即抽奖」按钮"); return; }
-        int c = chances();
-        if (c <= 0) { status("【庄园抽抽乐】剩余 0 次抽奖机会，跳过"); return; }
-        status("【庄园抽抽乐】点击立即抽奖（剩余约 " + c + " 次）…");
-        tapV(b.cx(), b.cy());
-        sleep(5.0);
-        List<Item> bl2 = ocr();
-        if (findText(bl2, "恭喜抽中", "开心收下") != null) {
-            Item win = findText(bl2, "开心收下");
-            if (win != null) { tapV(win.cx(), win.cy()); sleep(2.5); }
+        for (int i = 0; i < 12; i++) {
+            checkStop();
+            List<Item> bl = ocr();
+            Item cont = findText(bl, "继续抽");
+            if (cont != null) { tapV(cont.cx(), cont.cy()); sleep(3.5); continue; }
+            Item win = findText(bl, "开心收下");
+            if (win != null) { tapV(win.cx(), win.cy()); sleep(2.0); continue; }
+            Item got = findText(bl, "我知道了");
+            if (got != null) { tapV(got.cx(), got.cy()); sleep(2.0); continue; }
+            Item b = findText(bl, 0, 1280, 1300, 1900, "立即抽奖");
+            if (b == null) b = findText(bl, 0, 1280, 0, 500, "立即抽奖");
+            if (b == null) { status("【庄园抽抽乐】未找到「立即抽奖」按钮"); return; }
+            int c = chances();
+            if (c <= 0) { status("【庄园抽抽乐】剩余 0 次抽奖机会，跳过"); return; }
+            status("【庄园抽抽乐】点击立即抽奖（剩余约 " + c + " 次）…");
+            tapV(b.cx(), b.cy());
+            sleep(3.5);
         }
-        Item got = findText(ocr(), "我知道了");
-        if (got != null) { tapV(got.cx(), got.cy()); sleep(2.0); }
     }
 
     @Override
