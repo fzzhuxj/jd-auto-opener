@@ -166,29 +166,8 @@ public class ZddGuangguangBot extends BaseTaskBot {
             }
         }
         if (!signReward && !tomorrow) return false;
-        // 领完奖后还会弹「明天继续来领」，那个红按钮不用点，只点右上叉关窗
-        if (signReward) {
-            for (Item o : os) {
-                String t = o.label.replace(" ", "");
-                if (t.contains("点击领奖") || t.equals("领取")) {
-                    status("【种豆得豆】领取连续签到奖励…");
-                    tapV(o.cx(), o.cy());
-                    sleep(1.8);
-                    return true;
-                }
-            }
-            // OCR 偶发漏读「点击领奖」时用无障碍节点兜底
-            for (Item n : ns) {
-                String t = n.label.replace(" ", "");
-                if (t.contains("点击领奖") || t.equals("领取")) {
-                    status("【种豆得豆】领取连续签到奖励（节点）…");
-                    tapV(n.cx(), n.cy());
-                    sleep(1.8);
-                    return true;
-                }
-            }
-        }
-        status("【种豆得豆】关闭连续签到奖励弹窗…");
+        // 用户明确不做连续打卡/签到：只关弹窗，不点「点击领奖」「领取」「明天继续来领」
+        status("【种豆得豆】关闭连续签到奖励弹窗（不领签到）…");
         for (Item n : ns) {
             String d = (n.desc == null ? "" : n.desc).replace(" ", "");
             String t = n.label.replace(" ", "");
@@ -463,6 +442,11 @@ public class ZddGuangguangBot extends BaseTaskBot {
 
     /** 任务面板顶部的「去签到」（+5 收获值），只点一次。 */
     private void tapDailySignIn() {
+        // 用户明确不做连续打卡/签到，直接跳过
+        return;
+    }
+
+    private void tapDailySignInLegacy() {
         for (Item o : blocks()) {
             String t = o.label.replace(" ", "");
             if (t.equals("去签到") && o.cx() > 900 && o.cy() > 700 && o.cy() < 1700) {

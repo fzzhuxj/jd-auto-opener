@@ -35,7 +35,7 @@ public class JdBeanBot extends BaseTaskBot {
                 "金条", "提额", "可分超长期", "我的黄金", "领现金", "邀好友", "邀请好友",
                 "今日必领权益", "PLUS", "领权益", "访问互动游戏", "一步两步", "盲盒", "小游戏",
                 "游戏", "掼蛋", "斗地主", "挪车", "消消", "下单", "借款", "贷款", "基金",
-                "理财", "开卡", "开通",
+                "理财", "开卡", "开通", "签到", "连签", "双签",
                 // 白条只排除开通/提额/借款类操作；「逛白条频道页」是纯浏览任务，允许做
                 "开白条", "白条提额", "白条借款", "白条取现", "白条开通", "白条申请",
                 // 与秒杀段同一张面板：用户确认排除的加购/领券类任务（需真实加购5件商品）
@@ -43,7 +43,7 @@ public class JdBeanBot extends BaseTaskBot {
                 "加购5款商品", "加购5个商品", "选择5个商品", "选擇5个商品", "挑选商品",
                 "5个商品", "5款商品", "浏览15秒", "加购", "选择5", "选擇5", "浏览会场并加购",
                 // 用户确认排除：下载京东健康 app 类任务
-                "京东健康", "下载京东");
+                "京东健康", "下载京东", "逛好物京豆抵钱花");
         stats.put("browse", 0); stats.put("complete", 0); stats.put("scratch_card", 0);
         stats.put("scratched", 0); stats.put("skipped", 0);
     }
@@ -286,7 +286,7 @@ public class JdBeanBot extends BaseTaskBot {
         prio.put("去刮卡", 0); prio.put("去浏览", 0); prio.put("逛一逛", 0);
         // 「点2个商品」是主页右下角悬浮球（领3京豆 点2个商品），不是面板任务行，点它只会原地循环
         // 「去完成」几乎都是小游戏/订阅/桌面小组件，安全边界内一律不做
-        prio.put("立即领取", 3); prio.put("去领取", 3); prio.put("领取", 3); prio.put("签到", 3);
+        prio.put("立即领取", 3); prio.put("去领取", 3); prio.put("领取", 3);
 
         List<Pending> result = new ArrayList<>();
         for (Item it : nodes) {
@@ -302,12 +302,14 @@ public class JdBeanBot extends BaseTaskBot {
             for (Map.Entry<String, Integer> e : prio.entrySet()) {
                 if (t.contains(e.getKey())) { act = e.getKey(); break; }
             }
+            String name = rowLabel(nodes, it);
+            // 「从我的-京豆访问」是纯访问任务，安全可做；其余「去完成」仍一律不碰
+            if (act == null && t.contains("去完成") && name.contains("从我的-京豆访问")) act = "去完成";
             if (act == null && P_LEAD_BEAN.matcher(t).find()) act = "领取";
             if (act == null) continue;
-            String name = rowLabel(nodes, it);
             // 主页「点击领取」浮标没有同行任务标题，不能当成任务行；真实领取任务一定有左侧描述
             if (name.isEmpty() && ("领取".equals(act) || "立即领取".equals(act)
-                    || "去领取".equals(act) || "签到".equals(act))) continue;
+                    || "去领取".equals(act))) continue;
             // 「签到日历」是页面顶部入口不是任务按钮；「秒杀×天天刮京豆/天天领豆」是页面标题，不是任务名
             if (t.contains("日历")) continue;
             if (name.contains("天天刮京豆") || name.contains("天天领豆")
@@ -320,7 +322,7 @@ public class JdBeanBot extends BaseTaskBot {
                 if (name.contains(kw) || t.contains(kw)) { skip = true; break; }
             }
             if (skip) continue;
-            result.add(new Pending(prio.get(act), act, name.isEmpty() ? t : name, cx, cy));
+            result.add(new Pending(prio.getOrDefault(act, 3), act, name.isEmpty() ? t : name, cx, cy));
         }
         Collections.sort(result, (a, b) -> Integer.compare(a.prio, b.prio));
         return result;
@@ -417,13 +419,25 @@ public class JdBeanBot extends BaseTaskBot {
             if (panelShown(screen)) return true;
             // 主页「立即刮卡」由每轮开头的 scratchAll() 处理，不能当成面板已打开
             // 入口也只用屏幕 OCR：面板打开后隐藏节点里仍有主页「全部任务」，会误点把面板关掉
+            boolean beanPage = isBeanPage();
             Pos pos = findItem(screen, "全部任务", false);
+            if (pos == null) pos = findItem(sense(), "全部任务", false);
             if (pos == null) pos = findItem(screen, "做任务解锁刮卡", false);
             if (pos == null) pos = findItem(screen, "做任务解锁京豆刮卡", false);
+            // ML Kit 偶发漏读「全部任务」小字：确认在京豆页时用实测坐标兜底
+            if (pos == null && beanPage) pos = new Pos(1118, 976);
             if (pos != null) {
                 tapPanelEntry(pos);
                 List<Item> after = ocr();
                 if (panelShown(after)) return true;
+                StringBuilder right = new StringBuilder();
+                for (Item a : after) {
+                    if (a.cx() > VW * 0.7 && a.cy() > 1200) {
+                        right.append(a.label).append('@').append((int) a.cx()).append(',').append((int) a.cy()).append(' ');
+                    }
+                }
+                android.util.Log.i("JdAutoBot", "[京豆] 点入口后未见面板行 at (" + (int) pos.x + "," + (int) pos.y
+                        + ") raw=" + rawActionRows(after) + " right=" + right);
             } else {
                 closePopups();
                 // 页面可能滚进「京豆抵现金」商品流把「全部任务」顶出屏幕，下拉回顶再找入口
@@ -563,7 +577,7 @@ public class JdBeanBot extends BaseTaskBot {
                     if ("点2个商品".equals(p.act)) doPointGoods();
                     else sleep(9); // 任务要求「浏览6s」，留足加载与计时余量
                     backToBean(9);
-                } else if ("立即领取".equals(p.act) || "去领取".equals(p.act) || "领取".equals(p.act) || "签到".equals(p.act)) {
+                } else if ("立即领取".equals(p.act) || "去领取".equals(p.act) || "领取".equals(p.act)) {
                     bump("complete");
                     sleep(2.5);
                     backToBean(9);

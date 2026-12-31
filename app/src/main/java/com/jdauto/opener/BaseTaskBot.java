@@ -97,6 +97,9 @@ public abstract class BaseTaskBot {
     public final void run() {
         running = true;
         stopRequested = false;
+        try {
+            FloatingWindow.get(svc).show((mirrorPrefix != null ? mirrorPrefix + " " : "") + "运行中…");
+        } catch (Exception ignored) {}
         PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
         try {
             if (pm != null) {
@@ -131,6 +134,7 @@ public abstract class BaseTaskBot {
         if (mirrorKey != null && !mirrorKey.equals(statusKey)) {
             Prefs.setStatusKey(ctx, mirrorKey, (mirrorPrefix != null ? mirrorPrefix : "") + s);
         }
+        try { svc.touchStatus(); } catch (Exception ignored) {}
     }
 
     protected void checkStop() {
@@ -145,6 +149,10 @@ public abstract class BaseTaskBot {
         long end = System.currentTimeMillis() + ms;
         while (System.currentTimeMillis() < end) {
             checkStop();
+            // 暂停时等待恢复
+            while (svc.isJobPaused()) {
+                try { Thread.sleep(500); } catch (InterruptedException e) { throw new StopException(); }
+            }
             long remain = end - System.currentTimeMillis();
             try { Thread.sleep(Math.min(150, Math.max(20, remain))); }
             catch (InterruptedException e) { throw new StopException(); }

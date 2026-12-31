@@ -21,7 +21,8 @@ import android.widget.TextView;
 /** 一屏精简版主界面：所有模块与按钮在一屏内展示，无需滑动。 */
 public class MainActivity extends Activity {
     private TextView accessStatusView;
-    private TextView suiteStatusView, forestStatusView, tbStatusView, jdStatusView, aliStatusView;
+    private TextView suiteStatusView, forestStatusView, tbStatusView, jdStatusView, aliStatusView, aliMemberStatusView;
+    private Button permBtn;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable uiTick = new Runnable() {
@@ -33,6 +34,7 @@ public class MainActivity extends Activity {
             setSt(tbStatusView, Prefs.getTbStatus(MainActivity.this));
             setSt(jdStatusView, Prefs.getStatusKey(MainActivity.this, Prefs.KEY_JD_STATUS, "待运行"));
             setSt(aliStatusView, Prefs.getStatusKey(MainActivity.this, Prefs.KEY_ALI_STATUS, "待运行"));
+            setSt(aliMemberStatusView, Prefs.getStatusKey(MainActivity.this, "ali_member_status", "待运行"));
             uiHandler.postDelayed(this, 1500);
         }
     };
@@ -79,13 +81,21 @@ public class MainActivity extends Activity {
         topRow.addView(accessStatusView);
 
         Button permBtn = smallBtn("权限设置", "#455A64", "#FFFFFF");
-        permBtn.setOnClickListener(v -> showPermDialog());
+        permBtn.setOnClickListener(v -> {
+            if (!FloatingWindow.canDraw(this)) requestOverlayPerm();
+            else showPermDialog();
+        });
         topRow.addView(permBtn);
+        this.permBtn = permBtn;
 
+        LinearLayout tipRow = hrow(root, 0, 2);
         TextView subTip = text("保持解锁亮屏、勿手动碰屏幕（点状态框看完整日志）", 11, false);
         subTip.setTextColor(Color.parseColor("#777777"));
-        subTip.setPadding(0, 0, 0, dp(2));
-        root.addView(subTip);
+        subTip.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        tipRow.addView(subTip);
+        Button updateBtn = smallBtn("检查更新", "#1565C0", "#FFFFFF");
+        updateBtn.setOnClickListener(v -> checkUpdate(false));
+        tipRow.addView(updateBtn);
 
         // 一键全跑卡片（红色主按钮与停止按钮并排）
         LinearLayout allCard = card(root);
@@ -144,12 +154,78 @@ public class MainActivity extends Activity {
         addSmallSubBtn(aliSubRow, "单跑·庄园抽抽乐", v -> launchJob("manor", "单跑庄园抽抽乐"));
         addSmallSubBtn(aliSubRow, "单跑·支付宝农场", v -> launchJob("alifarm", "单跑支付宝农场"));
 
+        // 5 支付宝会员：签到领积分福利任务
+        LinearLayout amCard = card(root);
+        amCard.addView(moduleTitle("5  支付宝会员（福利任务 + 换一换）", "#6A1B9A"));
+        LinearLayout amRow = hrow(amCard, 0, 0);
+        addLeftBtn(amRow, "立即运行", "#7B1FA2", v -> launchJob("alimember", "开始支付宝会员两轮任务"));
+        aliMemberStatusView = sideStatusBox(amRow);
+
         TextView foot = text("需安卓11+。京东遇安全验证会停，手动验证后点单跑补跑。", 11, false);
         foot.setTextColor(Color.parseColor("#777777"));
         foot.setPadding(0, dp(2), 0, 0);
         root.addView(foot);
 
         setContentView(root);
+        checkUpdate(true);
+    }
+
+    private void checkUpdate(final boolean silent) {
+        long last = getSharedPreferences("update", MODE_PRIVATE).getLong("last_check", 0L);
+        long now = System.currentTimeMillis();
+        if (silent && now - last < 6 * 3600_000L) return;
+        getSharedPreferences("update", MODE_PRIVATE).edit().putLong("last_check", now).apply();
+        if (!silent) AppOpener.toast(this, "正在检查新版本…");
+        Updater.check(this, new Updater.Callback() {
+            @Override public void onProgress(int percent) {}
+            @Override public void onReady(Uri uri, String err) {}
+
+            @Override
+            public void onCheck(final Updater.Info info, String err) {
+                if (err != null) {
+                    if (!silent) AppOpener.toast(MainActivity.this, err);
+                    return;
+                }
+                if (info == null) {
+                    if (!silent) AppOpener.toast(MainActivity.this, "当前 v" + Updater.localVersion(MainActivity.this) + " 已是最新版本");
+                    return;
+                }
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("发现新版本 v" + info.version)
+                        .setMessage("当前 v" + Updater.localVersion(MainActivity.this)
+                                + " → v" + info.version + "\n将从 GitHub 下载同签名安装包的正式版，是否更新？")
+                        .setPositiveButton("立即更新", (d, w) -> startUpdate(info))
+                        .setNegativeButton("稍后", null)
+                        .show();
+            }
+        });
+    }
+
+    private void startUpdate(final Updater.Info info) {
+        final AlertDialog pd = new AlertDialog.Builder(this)
+                .setTitle("下载新版本 v" + info.version)
+                .setMessage("准备下载…")
+                .setCancelable(false)
+                .show();
+        Updater.downloadAndInstall(this, info, new Updater.Callback() {
+            @Override public void onCheck(Updater.Info i, String e) {}
+            @Override public void onReady(Uri uri, String err) {
+                try { pd.dismiss(); } catch (Exception ignored) {}
+                if (err != null) { AppOpener.toast(MainActivity.this, err); return; }
+                try {
+                    Intent i = new Intent(Intent.ACTION_VIEW);
+                    i.setDataAndType(uri, "application/vnd.android.package-archive");
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(i);
+                } catch (Exception e) {
+                    AppOpener.toast(MainActivity.this, "无法拉起安装器：" + e.getMessage());
+                }
+            }
+            @Override public void onProgress(int percent) {
+                try { ((android.widget.TextView) pd.findViewById(android.R.id.message)).setText("已下载 " + percent + "%"); }
+                catch (Exception ignored) {}
+            }
+        });
     }
 
     private int getStatusBarHeight() {
@@ -187,16 +263,25 @@ public class MainActivity extends Activity {
     }
 
     private void showPermDialog() {
-        String[] items = {"允许发通知", "电池优化白名单", "自启动 / 后台弹出", "应用详情权限页"};
+        String[] items = {
+                (FloatingWindow.canDraw(this) ? "✓ " : "✗ ") + "悬浮窗权限（浮窗暂停/继续必需）",
+                "允许发通知", "电池优化白名单", "自启动 / 后台弹出", "应用详情权限页"
+        };
         new AlertDialog.Builder(this)
                 .setTitle("权限设置")
                 .setItems(items, (dialog, which) -> {
-                    if (which == 0) requestNotificationPerm();
-                    else if (which == 1) openBatterySettings();
-                    else if (which == 2) openAutoStartSettings();
+                    if (which == 0) requestOverlayPerm();
+                    else if (which == 1) requestNotificationPerm();
+                    else if (which == 2) openBatterySettings();
+                    else if (which == 3) openAutoStartSettings();
                     else openAppDetail();
                 })
                 .show();
+    }
+
+    private void requestOverlayPerm() {
+        FloatingWindow.requestPermission(this);
+        AppOpener.toast(this, "找到「显示在其他应用上层 / 悬浮窗」并打开，然后回来重新运行任务");
     }
 
     @Override
@@ -351,6 +436,12 @@ public class MainActivity extends Activity {
             bg.setColor(Color.parseColor("#E1251B"));
         }
         accessStatusView.setBackground(bg);
+        if (permBtn != null) {
+            boolean overlayOn = FloatingWindow.canDraw(this);
+            permBtn.setText(overlayOn ? "权限设置" : "开悬浮窗");
+            permBtn.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                    Color.parseColor(overlayOn ? "#455A64" : "#E65100")));
+        }
     }
 
     private boolean isAccessibilityOn() {

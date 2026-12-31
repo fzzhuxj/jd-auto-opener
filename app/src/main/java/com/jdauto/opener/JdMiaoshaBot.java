@@ -19,12 +19,12 @@ public class JdMiaoshaBot extends BaseTaskBot {
             "领券享全场优惠", "浏览优选好物专场", "逛页面浏览商品", "浏览活动页商品",
             "加购5款商品", "加购5个商品", "选择5个商品", "选擇5个商品", "挑选商品",
             "5个商品", "5款商品", "浏览15秒", "加购", "选择5", "选擇5", "浏览会场并加购",
-            // 用户确认排除：下载京东健康 app 类任务
-            "京东健康", "下载京东"
+            // 用户确认排除：下载京东健康 app 类任务；看病买药频道会跳商品流反复卡住
+            "京东健康", "下载京东", "看病买药"
     };
     private static final String[] ALLOW_BROWSE_KW = {
-            "双签领豆", "浏览页面", "浏览优选", "逛", "看看", "精选",
-            "逛精选活动", "逛好物京豆", "逛活动领大额京豆", "逛逛PLUS会员中心", "去秒杀签到", "浏览6s"
+            "浏览页面", "浏览优选", "逛", "看看", "精选",
+            "逛精选活动", "逛好物京豆", "逛活动领大额京豆", "逛逛PLUS会员中心", "浏览6s"
     };
 
     private final int maxRounds;
@@ -255,20 +255,11 @@ public class JdMiaoshaBot extends BaseTaskBot {
                 sleep(1.0);
                 bs = ocr();
             }
-            // 秒杀页未签到时显示「签到领京豆」，签到后才变成「赚更多京豆」
-            Pos sign = findText(bs, "签到领京豆", false);
-            if (sign == null) sign = findText(uiNodes(), "签到领京豆", false);
-            if (sign != null) {
-                status("【秒杀京豆】先点秒杀页「签到领京豆」…");
-                tapV(sign.x, sign.y);
-                sleep(2.5);
-                bs = ocr();
-            }
+            // 用户明确不做连续打卡/签到：不点「签到领京豆」，直接进「赚更多京豆」任务卡
             Pos p = findText(bs, "赚更多京豆", false);
             // 「赚更多京豆」是图片文字，OCR 偶发漏读；只有确认在秒杀页/签到卡区域才用实测坐标兜底，
             // 否则在商品流里点固定坐标会点进商品页
-            boolean cardArea = onMiaoshaPage(bs) || has(bs, "天天领豆") || has(bs, "签到领京豆")
-                    || has(bs, "连签");
+            boolean cardArea = onMiaoshaPage(bs) || has(bs, "天天领豆") || has(bs, "连签");
             if (p == null && isJd() && !onJdHome() && cardArea) p = new Pos(289, 834);
             if (p != null) {
                 status("【秒杀京豆】点击「赚更多京豆」进入天天领豆 (" + (int) p.x + "," + (int) p.y + ")…");

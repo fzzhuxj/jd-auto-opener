@@ -199,17 +199,29 @@ public class AlipayManorDrawBot extends BaseTaskBot {
         return tabs;
     }
 
-    private int chances() {
-        List<Item> bl = ocr();
-        Item b = findText(bl, "还剩");
-        if (b != null) {
+    private int chancesOf(List<Item> bl) {
+        String all = "";
+        for (Item b : bl) all += b.label + "|";
+        if (all.contains("机会用完啦") || all.contains("没有抽奖机会") || all.contains("暂无抽奖机会")) return 0;
+        for (Item b : bl) {
+            if (!b.label.contains("还剩") && !b.label.contains("剩余")) continue;
             String t = b.label.replace("O", "0").replace("o", "0").replace("口", "0");
             Matcher m = P_NUM.matcher(t);
             if (m.find()) {
                 try { return Integer.parseInt(m.group(1)); } catch (Exception ignored) {}
             }
         }
-        return 1;
+        return -1;
+    }
+
+    private int chances() {
+        return chancesOf(ocr());
+    }
+
+    private String sigOf(List<Item> bl) {
+        StringBuilder sb = new StringBuilder();
+        for (Item b : bl) sb.append(b.label).append('|');
+        return sb.toString();
     }
 
     private void doSign() {
@@ -262,6 +274,76 @@ public class AlipayManorDrawBot extends BaseTaskBot {
         }
     }
 
+    /** 只匹配浏览类赚机会任务行，跳过消耗饲料换机会、游戏充值等排除项。 */
+    /** 关闭「苹果巴斯克（3份）/ 普通美食：喂食小鸡…」这类只有 ✕ 的中奖弹窗，避免遮罩挡住任务列表。 */
+    private void dismissRewardPopups() {
+        for (int i = 0; i < 3; i++) {
+            List<Item> bl = ocr();
+            boolean popup = false;
+            for (Item b : bl) {
+                if (b.label.contains("普通美食") || b.label.contains("喂食小鸡立产")
+                        || (b.label.contains("份") && b.cy() > 400 && b.cy() < 900)) {
+                    popup = true; break;
+                }
+            }
+            if (!popup) return;
+            status("【庄园抽抽乐】关闭中奖提示弹窗…");
+            tapV(640, 1840);
+            sleep(2.0);
+        }
+    }
+
+    private Hit browseChanceRow(List<Item> bl) {
+        for (Item b : bl) {
+            String lb = b.label;
+            if (lb.contains("饲料") || lb.contains("充值") || lb.contains("下单")) continue;
+            if (b.cx() > 960) continue;
+            if (!lb.contains("杂货铺") && !lb.contains("逛一逛") && !lb.contains("逛逛")) continue;
+            double ty = b.cy();
+            for (Item c : bl) {
+                if (c.cx() < 960 || Math.abs(c.cy() - ty) > 110) continue;
+                if (c.label.contains("领取")) return new Hit(c.cx(), c.cy(), "领取");
+                if (c.label.contains("去完成")) return new Hit(c.cx(), c.cy(), "去完成");
+            }
+        }
+        return null;
+    }
+
+    /** 兜底：逐屏扫描「做任务得机会」，完成允许的「去杂货铺逛一逛」浏览来攒抽奖机会。 */
+    private void earnChances() {
+        dismissRewardPopups();
+        topOfPage(5);
+        for (int round = 0; round < 4; round++) {
+            checkStop();
+            Hit hit = null;
+            for (int s = 0; s < 4 && hit == null; s++) {
+                hit = browseChanceRow(ocr());
+                if (hit == null) scrollToTasks(1);
+            }
+            if (hit == null || !"去完成".equals(hit.t)) return;
+            status("【庄园抽抽乐】做「去杂货铺逛一逛」赚抽奖机会…");
+            tapV(hit.x, hit.y);
+            sleep(4.0);
+            for (int s = 0; s < 9; s++) {
+                swipeStd(2300, 800, 500, 2.5);
+                Item giveUp = findText(ocr(), "放弃奖励");
+                if (giveUp != null) { tapV(giveUp.cx(), giveUp.cy()); sleep(1.5); }
+            }
+            back();
+            sleep(3.5);
+            if (!isAlipay() && !ensureAlipay()) return;
+            topOfPage(5);
+            Hit claim = null;
+            for (int s = 0; s < 4; s++) {
+                Hit h = browseChanceRow(ocr());
+                if (h != null && "领取".equals(h.t)) { claim = h; break; }
+                scrollToTasks(1);
+            }
+            if (claim != null) { tapV(claim.x, claim.y); sleep(2.5); }
+            else status("【庄园抽抽乐】浏览后未找到机会领取按钮");
+        }
+    }
+
     private void doRedpacket() {
         List<Item> bl = ocr();
         if (findText(bl, "外卖红包", "领红包") == null) return;
@@ -285,7 +367,9 @@ public class AlipayManorDrawBot extends BaseTaskBot {
     }
 
     private void doDraw() {
+        dismissRewardPopups();
         topOfPage(5);
+        int noChange = 0;
         for (int i = 0; i < 12; i++) {
             checkStop();
             List<Item> bl = ocr();
@@ -295,14 +379,27 @@ public class AlipayManorDrawBot extends BaseTaskBot {
             if (win != null) { tapV(win.cx(), win.cy()); sleep(2.0); continue; }
             Item got = findText(bl, "我知道了");
             if (got != null) { tapV(got.cx(), got.cy()); sleep(2.0); continue; }
+            int c = chancesOf(bl);
+            if (c == 0) { status("【庄园抽抽乐】剩余 0 次抽奖机会，跳过抽奖"); return; }
             Item b = findText(bl, 0, 1280, 1300, 1900, "立即抽奖");
             if (b == null) b = findText(bl, 0, 1280, 0, 500, "立即抽奖");
             if (b == null) { status("【庄园抽抽乐】未找到「立即抽奖」按钮"); return; }
-            int c = chances();
-            if (c <= 0) { status("【庄园抽抽乐】剩余 0 次抽奖机会，跳过"); return; }
-            status("【庄园抽抽乐】点击立即抽奖（剩余约 " + c + " 次）…");
+            status("【庄园抽抽乐】点击立即抽奖（剩余约 " + (c < 0 ? "未知" : String.valueOf(c)) + " 次）…");
+            String before = sigOf(bl);
             tapV(b.cx(), b.cy());
             sleep(3.5);
+            List<Item> after = ocr();
+            if (chancesOf(after) == 0) {
+                status("【庄园抽抽乐】抽奖机会已用完");
+                return;
+            }
+            if (before.equals(sigOf(after))) {
+                noChange++;
+                if (noChange >= 2) {
+                    status("【庄园抽抽乐】抽奖按钮连续无响应，停止抽奖");
+                    return;
+                }
+            } else noChange = 0;
         }
     }
 
@@ -340,6 +437,7 @@ public class AlipayManorDrawBot extends BaseTaskBot {
             }
             Tab t = tabs.get(idx);
             status("【庄园抽抽乐】处理页签 " + (idx + 1) + "/" + tabs.size() + "：" + t.name);
+            dismissRewardPopups();
             topOfPage(5);
             if (t.x != 0) {
                 List<Tab> cur = detectTabs();
@@ -348,10 +446,11 @@ public class AlipayManorDrawBot extends BaseTaskBot {
                 if (match != null) { tapV(match.x, match.y); sleep(3.0); }
                 else { tapV(t.x, t.y); sleep(3.0); }
             }
-            scrollToTasks(3);
+            scrollToTasks(1);
             doSign();
             doBrowse(3);
             doRedpacket();
+            earnChances();
             doDraw();
             Item win = findText(ocr(), "开心收下");
             if (win != null) { tapV(win.cx(), win.cy()); sleep(2.0); }

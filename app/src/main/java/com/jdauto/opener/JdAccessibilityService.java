@@ -30,6 +30,62 @@ public class JdAccessibilityService extends AccessibilityService {
     private volatile Thread botThread;
     private volatile Thread jobThread;
     private volatile boolean suiteStopRequested = false;
+    private volatile boolean jobPaused = false;
+    private volatile long lastStatusAt = 0L;
+
+    public boolean isJobPaused() { return jobPaused; }
+
+    public synchronized void pauseJob() {
+        jobPaused = true;
+        android.util.Log.i("JdAutoBot", "任务已暂停");
+        setFloating("⏸ 已暂停 · 点「继续」恢复\n" + currentStatusText());
+    }
+
+    public synchronized void resumeJob() {
+        jobPaused = false;
+        android.util.Log.i("JdAutoBot", "任务已继续");
+        lastStatusAt = System.currentTimeMillis();
+        setFloating("▶ 运行中 · " + currentStatusText());
+    }
+
+    public String currentStatusText() {
+        return Prefs.getStatusKey(this, Prefs.KEY_SUITE_STATUS,
+                Prefs.getStatusKey(this, Prefs.KEY_JD_STATUS, "运行中"));
+    }
+
+    public void touchStatus() {
+        lastStatusAt = System.currentTimeMillis();
+    }
+
+    private void setFloating(String text) {
+        try {
+            FloatingWindow fw = FloatingWindow.get(this);
+            if (fw.isVisible()) fw.update(text);
+        } catch (Exception ignored) {}
+    }
+
+    private final Runnable heartbeat = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                FloatingWindow fw = FloatingWindow.get(JdAccessibilityService.this);
+                if (fw.isVisible()) {
+                    boolean busy = (activeSubBot != null && activeSubBot.isRunning())
+                            || (runningBot != null && runningBot.isRunning())
+                            || (runningTbBot != null && runningTbBot.isRunning());
+                    if (busy) {
+                        long stale = System.currentTimeMillis() - lastStatusAt;
+                        if (stale > 90_000L) {
+                            fw.update("⚠️ 可能卡住：无新动作 " + (stale / 1000) + " 秒\n" + currentStatusText());
+                        } else {
+                            fw.update("▶ 运行中 · " + currentStatusText());
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+            mainHandler.postDelayed(this, 5000L);
+        }
+    };
 
     public boolean isAnyBotRunning() {
         return (runningBot != null && runningBot.isRunning())
@@ -76,8 +132,14 @@ public class JdAccessibilityService extends AccessibilityService {
         Prefs.clearNav(this);
         suiteStopRequested = false;
         globalStopFlag = false;
+        jobPaused = false;
         jobThread = new Thread(() -> runJobLoop(job), "jdauto-job-" + job);
         jobThread.start();
+        try {
+            FloatingWindow.get(this).show("▶ 运行中 · " + job);
+            mainHandler.removeCallbacks(heartbeat);
+            mainHandler.postDelayed(heartbeat, 5000L);
+        } catch (Exception ignored) {}
     }
 
     private int runSubChild(BaseTaskBot b, boolean mirror, String prefix) {
@@ -95,6 +157,7 @@ public class JdAccessibilityService extends AccessibilityService {
     }
 
     private void runForestChild() {
+        FloatingWindow.get(this).show("▶ 森林任务运行中…");
         ForestBot fb = new ForestBot(this);
         runningBot = fb;
         try { fb.run(); } catch (Throwable ignored) {} finally { runningBot = null; }
@@ -165,6 +228,7 @@ public class JdAccessibilityService extends AccessibilityService {
             if ("zdd".equals(job)) { runSubChild(new ZddGuangguangBot(this), false, ""); return; }
             if ("zdd_balls".equals(job)) { runSubChild(new ZddGuangguangBot(this, true), false, ""); return; }
             if ("manor".equals(job)) { runSubChild(new AlipayManorDrawBot(this), false, ""); return; }
+            if ("alimember".equals(job)) { runSubChild(new AlipayMemberBot(this), false, ""); return; }
             if ("alifarm".equals(job)) { runSubChild(new AlipayFarmBot(this), false, ""); return; }
             if ("jdchain".equals(job)) { runJdChainInternal(false); return; }
             if ("alichain".equals(job)) { runAliChainInternal(false); return; }
@@ -216,6 +280,10 @@ public class JdAccessibilityService extends AccessibilityService {
             runningTbBot = null;
             activeSubBot = null;
             jobThread = null;
+            jobPaused = false;
+            mainHandler.removeCallbacks(heartbeat);
+            try { FloatingWindow.get(this).hide(); } catch (Exception ignored) {}
+            try { performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME); } catch (Exception ignored) {}
         }
     }
 

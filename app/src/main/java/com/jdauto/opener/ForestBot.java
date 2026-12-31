@@ -608,6 +608,18 @@ public class ForestBot {
                 sleep(3500);
                 continue;
             }
+
+            // 支付宝现在点「蚂蚁森林」可能默认落到小队版森林（有「返回个人版森林」「小队能量」），
+            // 必须先点回个人版，否则后面连续 back() 会直接退穿到桌面
+            List<N> backPersonal = textNodes("返回个人版森林", false, true);
+            if (backPersonal.isEmpty()) backPersonal = textNodes("返回个人版森林", false, false);
+            if (!backPersonal.isEmpty()) {
+                status(tag + "：当前在小队版森林，点「返回个人版森林」…");
+                tapV(backPersonal.get(0).cx, backPersonal.get(0).cy);
+                sleep(2800);
+                continue;
+            }
+
             List<OcrEngine.Line> ls = lotteryOcrLines();
             // 只用当前屏幕实际渲染出的文字判断，避免被覆盖在森林主页上的弹窗骗过
             if (isForestHomeLines(ls)) return true;
@@ -648,6 +660,20 @@ public class ForestBot {
             }
             if (handledDialog) continue;
 
+            // 兜底：OCR 偶发漏读时，用原生节点确认是否是支付宝首页，避免把首页当外跳页一路 back 退穿到桌面
+            if (!textNodes("扫一扫", false, false).isEmpty()
+                    && !textNodes("收付款", false, false).isEmpty()) {
+                N entry = null;
+                for (N n : allTextNodes()) {
+                    if ("蚂蚁森林".equals(n.t) && n.cy > 450 && n.cy < 1800) { entry = n; break; }
+                }
+                status(tag + "：在支付宝首页，按节点点击蚂蚁森林入口…");
+                if (entry != null) tapV(entry.cx, entry.cy);
+                else tapV(391, 1001);
+                sleep(3800);
+                continue;
+            }
+
             // 覆盖弹窗（绿洲乐园/队伍/奖励）或外部 H5：逐级返回，不频繁杀进程重启
             back();
             sleep(1500);
@@ -673,7 +699,8 @@ public class ForestBot {
 
     private boolean isForestHomeLines(List<OcrEngine.Line> ls) {
         if (ls == null || ls.isEmpty() || isRewardPopupLines(ls)) return false;
-        if (ocrHas(ls, "成员管理") || ocrHas(ls, "绿洲乐园") || ocrHas(ls, "今日已开绿洲宝箱")) return false;
+        if (ocrHas(ls, "成员管理") || ocrHas(ls, "绿洲乐园") || ocrHas(ls, "今日已开绿洲宝箱")
+                || ocrHas(ls, "返回个人版森林") || ocrHas(ls, "小队能量")) return false;
         boolean square = ocrHas(ls, "森林广场");
         boolean bag = ocrHas(ls, "背包");
         boolean reward = ocrHas(ls, "领奖励");

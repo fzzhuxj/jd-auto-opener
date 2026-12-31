@@ -12,7 +12,7 @@ import android.view.WindowManager;
 
 /**
  * 通用任务启动器：唤醒屏幕并调用无障碍服务里的 startJob(job)。
- * 支持 job：all（全套）、jdchain / jd_bean / jd_ms / zdd、alichain / manor / alifarm、forest、taobao。
+ * 支持 job：all（全套）、jdchain / jd_bean / jd_ms / zdd、alichain / manor / alifarm / alimember、forest、taobao。
  */
 public class BotRunnerActivity extends Activity {
     private PowerManager.WakeLock wakeLock;
@@ -74,6 +74,8 @@ public class BotRunnerActivity extends Activity {
                 Prefs.setStatusKey(this, Prefs.KEY_ALI_STATUS, msg);
                 AppOpener.toast(this, msg);
             } else {
+                int r = getIntent() != null ? getIntent().getIntExtra("rounds", 0) : 0;
+                if (r > 0) AlipayMemberBot.requestedRounds = r;
                 svc.startJob(finalJob);
             }
             finish();

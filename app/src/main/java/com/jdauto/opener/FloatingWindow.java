@@ -1,0 +1,275 @@
+package com.jdauto.opener;
+
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * 运行时悬浮窗：默认缩成右边缘小胶囊，点一下展开状态与「暂停/继续」按钮。
+ * 不提供「停止」按钮，避免脚本手势误触导致任务中断；停止请从主界面或 adb 发指令。
+ */
+public class FloatingWindow {
+    private static FloatingWindow instance;
+    private final Context appCtx;
+    private WindowManager wm;
+    private View view;
+    private WindowManager.LayoutParams lp;
+    private TextView statusTv;
+    private TextView pillTv;
+    private Button pauseBtn;
+    private LinearLayout detailRow;
+    private volatile boolean paused = false;
+    private volatile boolean expanded = false;
+    private long lastStatusAt = 0L;
+    private String lastStatusText = "运行中…";
+    private static long lastWarnAt = 0L;
+    private final long[] pauseArmedAt = {0L};
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable autoFold = () -> setExpanded(false);
+
+    public static boolean canDraw(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        try {
+            return Settings.canDrawOverlays(ctx);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static void requestPermission(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        try {
+            Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + ctx.getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+        } catch (Exception ignored) {
+            try {
+                ctx.startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
+            } catch (Exception e) {
+                Toast.makeText(ctx, "请到 设置 → 应用 → " + ctx.getPackageName() + " → 悬浮窗 手动开启", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private FloatingWindow(Context ctx) {
+        appCtx = ctx.getApplicationContext();
+    }
+
+    public static synchronized FloatingWindow get(Context ctx) {
+        if (instance == null) instance = new FloatingWindow(ctx);
+        return instance;
+    }
+
+    public synchronized void show(String initial) {
+        if (!canDraw(appCtx)) {
+            long now = System.currentTimeMillis();
+            if (now - lastWarnAt > 20_000L) {
+                lastWarnAt = now;
+                Toast.makeText(appCtx, "悬浮窗权限未开启，点主界面「权限设置 → 悬浮窗权限」开启后重启任务", Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        if (view != null) { update(initial); return; }
+        paused = false;
+        expanded = false;
+        lastStatusText = initial == null ? "运行中…" : initial;
+        wm = (WindowManager) appCtx.getSystemService(Context.WINDOW_SERVICE);
+
+        LinearLayout root = new LinearLayout(appCtx);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(7), dp(5), dp(7), dp(5));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#D91F2937"));
+        bg.setCornerRadius(dp(12));
+        root.setBackground(bg);
+
+        // 折叠小胶囊：只显示简短状态，点一下展开
+        pillTv = new TextView(appCtx);
+        pillTv.setText("▶ 点开");
+        pillTv.setTextColor(Color.WHITE);
+        pillTv.setTextSize(11);
+        pillTv.setPadding(dp(4), dp(2), dp(4), dp(2));
+        pillTv.setMaxLines(1);
+        root.addView(pillTv);
+
+        detailRow = new LinearLayout(appCtx);
+        detailRow.setMinimumWidth(dp(150));
+        detailRow.setOrientation(LinearLayout.VERTICAL);
+        detailRow.setVisibility(View.GONE);
+        detailRow.setPadding(0, dp(4), 0, 0);
+
+        statusTv = new TextView(appCtx);
+        statusTv.setText(lastStatusText);
+        statusTv.setTextColor(Color.WHITE);
+        statusTv.setTextSize(11);
+        statusTv.setMaxLines(2);
+        detailRow.addView(statusTv);
+
+        LinearLayout btnRow = new LinearLayout(appCtx);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setPadding(0, dp(5), 0, 0);
+
+        pauseBtn = makeBtn("暂停", "#F59E0B");
+        pauseBtn.setOnClickListener(v -> armPause());
+        btnRow.addView(pauseBtn);
+
+        Button foldBtn = makeBtn("收起", "#374151");
+        foldBtn.setOnClickListener(v -> setExpanded(false));
+        btnRow.addView(foldBtn);
+
+        detailRow.addView(btnRow);
+        root.addView(detailRow);
+
+        int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                type,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        // 紧贴右上角状态栏下方，远离各应用顶部按钮(y>=330)与任务按钮(y>=1400)
+        lp.gravity = Gravity.TOP | Gravity.END;
+        lp.x = -dp(2);
+        lp.y = dp(44);
+
+        root.setOnTouchListener(new View.OnTouchListener() {
+            int ix, iy; float tx, ty; boolean moved;
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        ix = lp.x; iy = lp.y; tx = e.getRawX(); ty = e.getRawY(); moved = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (Math.abs(e.getRawX() - tx) > 8 || Math.abs(e.getRawY() - ty) > 8) moved = true;
+                        if (moved) {
+                            lp.x = ix + (int) (e.getRawX() - tx);
+                            lp.y = iy + (int) (e.getRawY() - ty);
+                            try { wm.updateViewLayout(view, lp); } catch (Exception ignored) {}
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (!moved && !expanded) setExpanded(true);
+                        return true;
+                }
+                return false;
+            }
+        });
+
+        view = root;
+        try { wm.addView(view, lp); }
+        catch (Exception ignored) { view = null; statusTv = null; pillTv = null; pauseBtn = null; detailRow = null; }
+    }
+
+    private synchronized void setExpanded(boolean on) {
+        if (detailRow == null) return;
+        expanded = on;
+        uiHandler.removeCallbacks(autoFold);
+        if (on) uiHandler.postDelayed(autoFold, 12_000L);
+        detailRow.setVisibility(on ? View.VISIBLE : View.GONE);
+        pillTv.setText(on ? "▼ 收起" : (paused ? "⏸ 暂停中" : "▶ 点开"));
+        if (on) statusTv.setText(lastStatusText);
+        if (view != null && wm != null) {
+            try { wm.updateViewLayout(view, lp); } catch (Exception ignored) {}
+        }
+    }
+
+    public synchronized void update(String text) {
+        lastStatusText = text == null ? "" : text;
+        lastStatusAt = System.currentTimeMillis();
+        if (statusTv != null && expanded) {
+            statusTv.post(() -> statusTv.setText(lastStatusText));
+        }
+    }
+
+    /** 心跳调用：超过 90 秒状态没变化就提示「可能卡住」，方便用户判断。 */
+    public synchronized void heartbeat(String fallback) {
+        if (view == null) return;
+        if (System.currentTimeMillis() - lastStatusAt > 90_000L) {
+            String tip = "⚠ 可能卡住 · " + (fallback == null ? "点开看状态" : fallback);
+            if (statusTv != null) statusTv.post(() -> statusTv.setText(tip));
+            if (pillTv != null && !expanded) pillTv.post(() -> pillTv.setText("⚠ 可能卡住 · 点开"));
+        }
+    }
+
+    public synchronized boolean isVisible() { return view != null; }
+
+    public synchronized void hide() {
+        if (view != null && wm != null) {
+            try { wm.removeView(view); } catch (Exception ignored) {}
+        }
+        view = null; statusTv = null; pillTv = null; pauseBtn = null; detailRow = null;
+        paused = false; expanded = false; pauseArmedAt[0] = 0L;
+    }
+
+    /** 二次确认，防止脚本手势误触暂停按钮。 */
+    private void armPause() {
+        long now = System.currentTimeMillis();
+        if (now - pauseArmedAt[0] < 3500L) {
+            pauseArmedAt[0] = 0L;
+            togglePause();
+        } else {
+            pauseArmedAt[0] = now;
+            if (pauseBtn != null) pauseBtn.setText(paused ? "再点继续" : "再点暂停");
+            if (pauseBtn != null) pauseBtn.postDelayed(() -> {
+                if (System.currentTimeMillis() - pauseArmedAt[0] >= 3500L) {
+                    pauseBtn.setText(paused ? "继续" : "暂停");
+                    pauseArmedAt[0] = 0L;
+                }
+            }, 3600L);
+        }
+    }
+
+    private void togglePause() {
+        paused = !paused;
+        JdAccessibilityService svc = JdAccessibilityService.instance;
+        if (paused) {
+            if (svc != null) svc.pauseJob();
+            if (pauseBtn != null) pauseBtn.setText("继续");
+        } else {
+            if (svc != null) svc.resumeJob();
+            if (pauseBtn != null) pauseBtn.setText("暂停");
+        }
+        setExpanded(false);
+    }
+
+    private Button makeBtn(String label, String hex) {
+        Button b = new Button(appCtx);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(11);
+        b.setPadding(dp(8), dp(2), dp(8), dp(2));
+        b.setMinHeight(0); b.setMinimumHeight(0);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.parseColor(hex));
+        g.setCornerRadius(dp(6));
+        b.setBackground(g);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(dp(3), 0, dp(3), 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private int dp(int v) {
+        return Math.round(v * appCtx.getResources().getDisplayMetrics().density);
+    }
+}
