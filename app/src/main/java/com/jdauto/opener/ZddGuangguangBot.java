@@ -245,34 +245,6 @@ public class ZddGuangguangBot extends BaseTaskBot {
         return true;
     }
 
-    /** 点击种豆主页右下角的黄色「赚收获值」按钮（文字可能画在图里，三级兜底）。 */
-    private boolean tapEarnHarvest() {
-        List<Item> ns = validNodes();
-        for (Item n : ns) {
-            String t = n.label.replace(" ", "");
-            if (t.equals("赚收获值") && n.cx() > 800 && n.cy() > 1600) {
-                tapV(n.cx(), n.cy());
-                sleep(2.0);
-                return true;
-            }
-        }
-        List<Item> os = blocks();
-        for (Item o : os) {
-            String t = o.label.replace(" ", "");
-            if (t.contains("赚收获值") && !t.contains("更多") && o.cx() > 850 && o.cy() > 1600) {
-                tapV(o.cx(), o.cy());
-                sleep(2.0);
-                return true;
-            }
-        }
-        if (isZddMainIn(ns)) {
-            tapV(1148, 1890);
-            sleep(2.0);
-            return true;
-        }
-        return false;
-    }
-
     /** 外部页常见的优惠券挽留弹窗会吞掉返回键，优先点「放弃优惠」关掉它。 */
     private boolean dismissCouponPopup() {
         return dismissCouponRetention();
