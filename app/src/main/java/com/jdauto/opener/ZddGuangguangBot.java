@@ -229,6 +229,47 @@ public class ZddGuangguangBot extends BaseTaskBot {
                 return true;
             }
         }
+        status("【种豆得豆】关闭连续签到奖励弹窗…");
+        for (Item n : ns) {
+            String d = (n.desc == null ? "" : n.desc).replace(" ", "");
+            String t = n.label.replace(" ", "");
+            if ((d.equalsIgnoreCase("close") || d.contains("关闭") || t.equals("×") || t.equals("X"))
+                    && n.cx() > 900 && n.cy() < 1000) {
+                tapV(n.cx(), n.cy());
+                sleep(1.5);
+                return true;
+            }
+        }
+        tapV(1190, 716);
+        sleep(1.5);
+        return true;
+    }
+
+    /** 点击种豆主页右下角的黄色「赚收获值」按钮（文字可能画在图里，三级兜底）。 */
+    private boolean tapEarnHarvest() {
+        List<Item> ns = validNodes();
+        for (Item n : ns) {
+            String t = n.label.replace(" ", "");
+            if (t.equals("赚收获值") && n.cx() > 800 && n.cy() > 1600) {
+                tapV(n.cx(), n.cy());
+                sleep(2.0);
+                return true;
+            }
+        }
+        List<Item> os = blocks();
+        for (Item o : os) {
+            String t = o.label.replace(" ", "");
+            if (t.contains("赚收获值") && !t.contains("更多") && o.cx() > 850 && o.cy() > 1600) {
+                tapV(o.cx(), o.cy());
+                sleep(2.0);
+                return true;
+            }
+        }
+        if (isZddMainIn(ns)) {
+            tapV(1148, 1890);
+            sleep(2.0);
+            return true;
+        }
         return false;
     }
 
