@@ -20,8 +20,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * 运行时悬浮窗：默认缩成右边缘小胶囊，点一下展开状态与「暂停/继续」按钮。
- * 不提供「停止」按钮，避免脚本手势误触导致任务中断；停止请从主界面或 adb 发指令。
+ * 运行时悬浮窗：默认缩成右边缘小胶囊，点一下展开状态与「暂停/继续」「停止」按钮。
+ * 「暂停」临时停住不退出、「继续」接着跑；「停止」彻底终止任务并收尾，
+ * 避免用户上滑强杀 App 导致系统把无障碍服务一并关掉。
  */
 public class FloatingWindow {
     private static FloatingWindow instance;
@@ -32,13 +33,13 @@ public class FloatingWindow {
     private TextView statusTv;
     private TextView pillTv;
     private Button pauseBtn;
+    private Button stopBtn;
     private LinearLayout detailRow;
     private volatile boolean paused = false;
     private volatile boolean expanded = false;
     private long lastStatusAt = 0L;
     private String lastStatusText = "运行中…";
     private static long lastWarnAt = 0L;
-    private final long[] pauseArmedAt = {0L};
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable autoFold = () -> setExpanded(false);
 
@@ -126,8 +127,12 @@ public class FloatingWindow {
         btnRow.setPadding(0, dp(5), 0, 0);
 
         pauseBtn = makeBtn("暂停", "#F59E0B");
-        pauseBtn.setOnClickListener(v -> armPause());
+        pauseBtn.setOnClickListener(v -> togglePause());
         btnRow.addView(pauseBtn);
+
+        stopBtn = makeBtn("停止", "#DC2626");
+        stopBtn.setOnClickListener(v -> stopAll());
+        btnRow.addView(stopBtn);
 
         Button foldBtn = makeBtn("收起", "#374151");
         foldBtn.setOnClickListener(v -> setExpanded(false));
@@ -176,7 +181,7 @@ public class FloatingWindow {
 
         view = root;
         try { wm.addView(view, lp); }
-        catch (Exception ignored) { view = null; statusTv = null; pillTv = null; pauseBtn = null; detailRow = null; }
+        catch (Exception ignored) { view = null; statusTv = null; pillTv = null; pauseBtn = null; stopBtn = null; detailRow = null; }
     }
 
     private synchronized void setExpanded(boolean on) {
@@ -185,7 +190,7 @@ public class FloatingWindow {
         uiHandler.removeCallbacks(autoFold);
         if (on) uiHandler.postDelayed(autoFold, 12_000L);
         detailRow.setVisibility(on ? View.VISIBLE : View.GONE);
-        pillTv.setText(on ? "▼ 收起" : (paused ? "⏸ 暂停中" : "▶ 点开"));
+        pillTv.setText(on ? "▼ 收起" : (paused ? "⏸ 已暂停·点开继续" : "▶ 点开"));
         if (on) statusTv.setText(lastStatusText);
         if (view != null && wm != null) {
             try { wm.updateViewLayout(view, lp); } catch (Exception ignored) {}
@@ -216,39 +221,44 @@ public class FloatingWindow {
         if (view != null && wm != null) {
             try { wm.removeView(view); } catch (Exception ignored) {}
         }
-        view = null; statusTv = null; pillTv = null; pauseBtn = null; detailRow = null;
-        paused = false; expanded = false; pauseArmedAt[0] = 0L;
+        view = null; statusTv = null; pillTv = null; pauseBtn = null; stopBtn = null; detailRow = null;
+        paused = false; expanded = false;
     }
 
-    /** 二次确认，防止脚本手势误触暂停按钮。 */
-    private void armPause() {
-        long now = System.currentTimeMillis();
-        if (now - pauseArmedAt[0] < 3500L) {
-            pauseArmedAt[0] = 0L;
-            togglePause();
-        } else {
-            pauseArmedAt[0] = now;
-            if (pauseBtn != null) pauseBtn.setText(paused ? "再点继续" : "再点暂停");
-            if (pauseBtn != null) pauseBtn.postDelayed(() -> {
-                if (System.currentTimeMillis() - pauseArmedAt[0] >= 3500L) {
-                    pauseBtn.setText(paused ? "继续" : "暂停");
-                    pauseArmedAt[0] = 0L;
-                }
-            }, 3600L);
-        }
-    }
-
+    /** 点一下立即暂停，再点「继续」立即恢复（按用户要求去掉二次确认）。 */
     private void togglePause() {
-        paused = !paused;
         JdAccessibilityService svc = JdAccessibilityService.instance;
-        if (paused) {
-            if (svc != null) svc.pauseJob();
-            if (pauseBtn != null) pauseBtn.setText("继续");
-        } else {
+        boolean nowPaused = svc != null ? svc.isJobPaused() : !paused;
+        if (nowPaused) {
             if (svc != null) svc.resumeJob();
+            paused = false;
             if (pauseBtn != null) pauseBtn.setText("暂停");
+        } else {
+            if (svc != null) svc.pauseJob();
+            paused = true;
+            if (pauseBtn != null) pauseBtn.setText("继续");
         }
         setExpanded(false);
+    }
+
+    /** 「停止」：彻底终止全部任务，不用上滑强杀 App，从而保住无障碍服务不被系统重置。 */
+    private void stopAll() {
+        JdAccessibilityService svc = JdAccessibilityService.instance;
+        if (svc != null) svc.stopAnyBot();
+        paused = false;
+        if (pauseBtn != null) pauseBtn.setText("暂停");
+        update("⏹ 已完全停止任务");
+        if (pillTv != null) pillTv.post(() -> pillTv.setText("⏹ 已停止"));
+        uiHandler.postDelayed(this::hide, 1500L);
+    }
+
+    /** 来电自动暂停/恢复时同步浮窗按钮与胶囊文案，保证显示和实际状态一致。 */
+    public synchronized void syncPause(boolean on, String pillHint) {
+        paused = on;
+        if (pauseBtn != null) pauseBtn.post(() -> pauseBtn.setText(on ? "继续" : "暂停"));
+        if (pillTv != null) pillTv.post(() -> pillTv.setText(
+                expanded ? "▼ 收起" : (on ? (pillHint == null ? "⏸ 已暂停·点开继续" : pillHint) : "▶ 点开")));
+        if (statusTv != null && expanded) statusTv.post(() -> statusTv.setText(lastStatusText));
     }
 
     private Button makeBtn(String label, String hex) {

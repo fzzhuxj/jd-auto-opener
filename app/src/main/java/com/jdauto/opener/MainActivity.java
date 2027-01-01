@@ -153,6 +153,7 @@ public class MainActivity extends Activity {
         LinearLayout aliSubRow = hrow(aliCard, 3, 0);
         addSmallSubBtn(aliSubRow, "单跑·庄园抽抽乐", v -> launchJob("manor", "单跑庄园抽抽乐"));
         addSmallSubBtn(aliSubRow, "单跑·支付宝农场", v -> launchJob("alifarm", "单跑支付宝农场"));
+        addSmallSubBtn(aliSubRow, "单跑·庄园领饲料", v -> launchJob("manorfeed", "单跑蚂蚁庄园领饲料"));
 
         // 5 支付宝会员：签到领积分福利任务
         LinearLayout amCard = card(root);
@@ -264,7 +265,7 @@ public class MainActivity extends Activity {
 
     private void showPermDialog() {
         String[] items = {
-                (FloatingWindow.canDraw(this) ? "✓ " : "✗ ") + "悬浮窗权限（浮窗暂停/继续必需）",
+                (FloatingWindow.canDraw(this) ? "✓ " : "✗ ") + "悬浮窗权限（浮窗暂停/继续/停止必需）",
                 "允许发通知", "电池优化白名单", "自启动 / 后台弹出", "应用详情权限页"
         };
         new AlertDialog.Builder(this)

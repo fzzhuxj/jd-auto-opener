@@ -56,7 +56,8 @@ public class OcrEngine {
                     }
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            android.util.Log.w("JdAutoBot", "OCR 识别异常/超时 " + e);
         }
         return out;
     }

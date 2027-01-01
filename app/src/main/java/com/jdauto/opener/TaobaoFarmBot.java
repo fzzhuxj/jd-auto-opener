@@ -29,10 +29,14 @@ public class TaobaoFarmBot {
     public static final String TB_PKG = "com.taobao.taobao";
     private static final int VW = 1280, VH = 2772;
 
-    private static final String[] BROWSE_KW = {"浏览", "玩30秒得", "先浏览赚", "先浏览拿", "逛逛得", "逛15秒得", "可赚", "得肥料", "领肥料", "玩一玩"};
-    private static final String[] SKIP_KW = {"头条", "微博", "大众点评", "闲鱼", "美团", "特价版", "飞猪", "快手", "中国移动", "邀请", "助力", "农场百科", "答题", "买限时", "消消乐", "连连消", "连達消", "连消", "趣头条", "点淘"};
+    private static final String[] BROWSE_KW = {"浏览", "先浏览赚", "先浏览拿", "逛逛得", "逛15秒得", "浏览5s", "浏览15秒", "可赚", "得肥料", "领肥料", "百科问答"};
+    // 用户红线：不做游戏闯关/试玩、不碰红包提现、不下单/充值；「火爆新游玩一玩｜玩30秒得肥料」落地页是小游戏，继续排除
+    private static final String[] SKIP_KW = {"头条", "微博", "大众点评", "闲鱼", "美团", "特价版", "飞猪", "快手", "中国移动", "邀请", "助力", "买限时", "消消乐", "连连消", "连達消", "连消", "趣头条", "点淘",
+            "火爆新游玩一玩", "玩一玩", "玩30秒", "试玩", "小游戏", "闯关", "看直播", "提现红包", "领红包", "红包",
+            "微傅", "头祭", "看看热搜", "刷热点", "极速版", "抖音", "知乎", "小红书", "百度",
+            "姜团", "玩逍", "进入任意消", "消3下", "火爆连连消", "领现金", "短视频"};
     private static final String[] INSTANT_KW = {"先浏览赚", "先浏览拿"};
-    private static final String[] INSTANT_MARKERS = {"肥料已到账", "奖励已到账", "奖励消失"};
+    private static final String[] INSTANT_MARKERS = {"肥料已到账", "奖励已到账", "奖励消失", "肥料已发放", "已领取", "已获得"};
     private static final String[] DWELL_KW = {"淘工厂", "淘金币"};
     private static final String[] DWELL_EXCLUDE = {"支付宝", "美团", "特价版", "闲鱼", "快手", "头条", "微博", "大众点评", "飞猪"};
     private static final String[] DONE_TEXTS = {"已完成", "已领取", "已获得"};
@@ -57,7 +61,7 @@ public class TaobaoFarmBot {
     private static final String[] IGNORE_CARD_TEXTS = {"返回", "关闭", "取消", "购物车", "我的淘宝", "首页", "视频", "消息"};
 
     private static final int MAX_TASKS = 500, MAX_SCROLLS = 30, MAX_BACK_TIMES = 8;
-    private static final int MAX_ATTEMPTS_ONCE = 2, MAX_STALLED = 3, MAX_REPEATS = 30;
+    private static final int MAX_ATTEMPTS_ONCE = 3, MAX_STALLED = 3, MAX_REPEATS = 30;
 
     private final JdAccessibilityService svc;
     private final Context ctx;
@@ -121,7 +125,7 @@ public class TaobaoFarmBot {
     public void requestStop() { stopRequested = true; }
 
     private void checkStop() {
-        if (stopRequested || JdAccessibilityService.globalStopFlag) throw new StopException();
+        if (stopRequested || JdAccessibilityService.globalStopFlag || JdAccessibilityService.dangerStop) throw new StopException();
     }
 
     private void sleep(double sec) {
@@ -412,6 +416,26 @@ public class TaobaoFarmBot {
         return false;
     }
 
+    /** OCR 常见形近字归一，仅用于红线排除判定，避免「微傅/头祭/姜团/玩逍」这类误读绕过黑名单。 */
+    private static String normalizeSkip(String s) {
+        if (s == null) return "";
+        return s.replace("傅", "博").replace("祭", "条").replace("頭", "头")
+                .replace("逹", "达").replace("巳", "已").replace("贊", "赞")
+                .replace("姜", "美").replace("逍", "消").replace("洧", "消");
+    }
+
+    /** OCR 严重乱码的标题直接跳过，防止看不懂的任务误点游戏/外部应用。 */
+    private static boolean looksGarbled(String s) {
+        if (s == null) return true;
+        int cn = 0, latin = 0, digit = 0;
+        for (char c : s.toCharArray()) {
+            if (c >= 0x4e00 && c <= 0x9fff) cn++;
+            else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) latin++;
+            else if (c >= '0' && c <= '9') digit++;
+        }
+        return latin >= 4 || (latin >= 2 && digit >= 3) || (cn < 3 && latin + digit > 2);
+    }
+
     private List<TItem> findTaskItems() {
         List<TItem> items = itemsFromXml();
         List<TItem> ocrItems = itemsFromOcr();
@@ -513,6 +537,13 @@ public class TaobaoFarmBot {
             String title = main == hint ? hint.text : main.text + " | " + hint.text;
             out.add(new TItem(title, hint.text, bx / VW, by / VH));
         }
+        // 「农场百科问答」整行可点、右侧没有「去完成」按钮，按标题行补入口
+        for (OcrEngine.Line b : blocks) {
+            String t = b.text == null ? "" : b.text.replace(" ", "");
+            if (!t.contains("农场百科问答")) continue;
+            if (t.contains("1/1") || containsAny(t, DONE_TEXTS)) continue;
+            out.add(new TItem(t, t, b.cx() / VW, b.cy() / VH));
+        }
         return out;
     }
 
@@ -600,6 +631,7 @@ public class TaobaoFarmBot {
                 long phase1Start = System.currentTimeMillis();
                 scrollPopupToTop();
                 int scrolls = 0, emptyScrolls = 0;
+                boolean rescannedTop = false;
                 while (results.size() < MAX_TASKS && scrolls <= MAX_SCROLLS
                         && System.currentTimeMillis() - phase1Start < 10 * 60_000L) {
                     checkStop();
@@ -607,11 +639,23 @@ public class TaobaoFarmBot {
                     List<TItem> actionable = new ArrayList<>();
                     for (TItem it : items) {
                         TState st = taskState.get(it.identity());
-                        if (!containsAny(it.title, SKIP_KW) && !(st != null && st.done)) actionable.add(it);
+                        if (!looksGarbled(it.title) && !containsAny(normalizeSkip(it.title), SKIP_KW)
+                                && !(st != null && st.done)) actionable.add(it);
                     }
 
                     if (actionable.isEmpty()) {
-                        if (scrolls >= MAX_SCROLLS || emptyScrolls >= 4) break;
+                        if (scrolls >= MAX_SCROLLS || emptyScrolls >= 4) {
+                            // 下滑到底后回顶复查一遍，避免弹窗滚动位置偏下时漏掉上方未做完的进度型任务
+                            if (!rescannedTop) {
+                                rescannedTop = true;
+                                scrolls = 0;
+                                emptyScrolls = 0;
+                                scrollPopupToTop();
+                                status("回顶复查是否还有遗漏任务…");
+                                continue;
+                            }
+                            break;
+                        }
                         status("本屏无可做任务，下滑继续找（空屏 " + emptyScrolls + "）…");
                         scrollPopup();
                         scrolls++; emptyScrolls++;
@@ -630,7 +674,8 @@ public class TaobaoFarmBot {
                     TaskResult result = process(item);
                     results.add(result);
                     st.repeats++;
-                    status("任务「" + shortTitle(item.title) + "」已尝试 " + st.repeats + " 次（累计结果 " + results.size() + "）");
+                    status("任务「" + shortTitle(item.title) + "」已尝试 " + st.repeats + " 次（累计结果 " + results.size()
+                            + "，本次" + (result.success ? "成功" : "未成功") + "：" + result.reason + "）");
 
                     if (!ensurePopup()) {
                         status("返回任务弹窗失败，已停止以避免误操作。" + reportSummary());
@@ -1051,6 +1096,7 @@ public class TaobaoFarmBot {
         long started = System.currentTimeMillis();
         try {
             status("处理任务：" + shortTitle(item.title) + "（" + mode + "）");
+            if (item.title.contains("农场百科")) return answerQuiz(item);
             tapRatio(item.rx, item.ry);
             sleep(1.4 + 2.0);
 
@@ -1100,19 +1146,60 @@ public class TaobaoFarmBot {
             boolean instant = "instant".equals(mode) || containsAny(item.title, INSTANT_KW);
             if (instant) {
                 boolean rewarded = waitInstantReward();
-                int swipes = 0;
-                if (!rewarded) swipes = browse(15, mode, false);
+                if (!rewarded) {
+                    browse(12, mode, false);
+                    rewarded = waitInstantReward();
+                }
                 return new TaskResult(item.title, mode, rewarded, rewarded ? "进入即领奖成功" : "未检测到即时奖励提示（已浏览兜底）");
             }
 
             Integer ts = parseTitleSeconds(item.title);
-            browse(ts != null ? ts : 15, mode, false);
-            return new TaskResult(item.title, mode, true, "已完成浏览");
+            int swipes = browse(ts != null ? ts : 15, mode, false);
+            return new TaskResult(item.title, mode, swipes > 0, "已完成浏览，滑动 " + swipes + " 次");
         } catch (StopException se) {
             throw se;
         } catch (Exception e) {
+            android.util.Log.e("JdAutoBot", "淘宝农场任务执行异常：" + shortTitle(item.title), e);
             return new TaskResult(item.title, mode, false, "异常: " + e.getMessage());
+        } finally {
+            android.util.Log.i("JdAutoBot", "[淘宝农场] 任务收尾 " + shortTitle(item.title)
+                    + " 耗时 " + ((System.currentTimeMillis() - started) / 1000) + "s");
         }
+    }
+
+    /** 农场百科问答：整行进入「答题赚肥料」弹窗，选一个答案领 500 肥料，再回任务面板。 */
+    private TaskResult answerQuiz(TItem item) {
+        if (!screenHasText(new String[]{"答题赚肥料", "解析"})) {
+            tapRatio(item.rx, item.ry);
+            sleep(2.5);
+        }
+        boolean rewarded = false;
+        for (int round = 0; round < 3; round++) {
+            checkStop();
+            String joined = String.join(" ", texts());
+            if (joined.contains("肥料已发放") || joined.contains("正确！") || joined.contains("回答正确")) {
+                rewarded = true;
+                break;
+            }
+            double[] opt = findQuizOption();
+            if (opt == null) break;
+            tapRatio(opt[0], opt[1]);
+            sleep(2.5);
+        }
+        ensurePopup();
+        return new TaskResult(item.title, "quiz", rewarded,
+                rewarded ? "答题得肥料成功" : "未确认答题奖励提示");
+    }
+
+    /** 找答题弹窗里的 A./B./C./D. 选项行。 */
+    private double[] findQuizOption() {
+        for (OcrEngine.Line b : ocrBlocks()) {
+            String t = b.text == null ? "" : b.text.trim();
+            if (t.matches("^[ABCDＡＢＣＤ][.．、:：].{1,40}")) {
+                return new double[]{b.cx() / VW, b.cy() / VH};
+            }
+        }
+        return null;
     }
 
     private boolean shouldSelectAfterEnter(Integer countdown, List<String> textsAfter, double waited, String mode) {
@@ -1162,7 +1249,7 @@ public class TaobaoFarmBot {
     }
 
     private boolean waitInstantReward() {
-        long deadline = System.currentTimeMillis() + 10_000L;
+        long deadline = System.currentTimeMillis() + 8_000L;
         while (System.currentTimeMillis() < deadline) {
             if (screenHasText(INSTANT_MARKERS)) { sleep(1.0); return true; }
             sleep(0.7);
@@ -1182,31 +1269,36 @@ public class TaobaoFarmBot {
     private int browse(int titleSec, String mode, boolean allowExternal) {
         long started = System.currentTimeMillis();
         int swipes = 0;
-        int maxSec = titleSec + 12; // end_buffer 1.5s + 10s 余量（对应原脚本）
+        int maxSec = titleSec + 15;
+        int minSwipes = Math.max(5, titleSec / 3);
         while (swipes < 120) {
             checkStop();
             long elapsedMs = System.currentTimeMillis() - started;
             double elapsedSec = elapsedMs / 1000.0;
-            if (elapsedSec >= maxSec) break;
-            List<String> t = texts();
-            Integer cd = extractCountdown(t);
+            if (elapsedSec >= maxSec && swipes >= minSwipes) break;
+            // 电脑截图桥每帧约 3~4 秒，降频 OCR 判定，保证真实滑动次数与停留时长
+            boolean checkNow = (swipes == 0 || swipes % 3 == 0 || elapsedSec >= maxSec);
+            List<String> t = checkNow ? texts() : new ArrayList<>();
+            Integer cd = checkNow ? extractCountdown(t) : null;
             String joined = String.join(" ", t);
-            boolean endSignal = elapsedSec >= 3.0 && containsAny(joined, END_SIGNALS);
-            if (elapsedSec >= 3.0 && containsAny(joined, INSTANT_MARKERS)) break;
-            if (dismissVideoFloatPopup()) { swipes++; continue; }
+            if (checkNow) {
+                boolean endSignal = elapsedSec >= 3.0 && containsAny(joined, END_SIGNALS);
+                if (elapsedSec >= 3.0 && containsAny(joined, INSTANT_MARKERS)) break;
+                if (dismissVideoFloatPopup()) { swipes++; continue; }
 
-            if ("direct".equals(mode) && swipes > 0 && containsAny(joined, LOST_MARKERS)) {
-                goBack();
-                sleep(1.0);
-                return swipes;
+                if ("direct".equals(mode) && swipes > 0 && containsAny(joined, LOST_MARKERS)) {
+                    goBack();
+                    sleep(1.0);
+                    return swipes;
+                }
+                if (swipes > 0 && !allowExternal && !pkg().contains(TB_PKG)) {
+                    startApp();
+                    sleep(1.2);
+                    invalidateOcr();
+                    return swipes;
+                }
+                if (endSignal || (cd != null && cd <= 0)) break;
             }
-            if (swipes > 0 && !allowExternal && !pkg().contains(TB_PKG)) {
-                startApp();
-                sleep(1.2);
-                invalidateOcr();
-                return swipes;
-            }
-            if (endSignal || (cd != null && cd <= 0)) break;
 
             long dur = 600 + rng.nextInt(601);
             double margin = 0.12;
@@ -1216,7 +1308,7 @@ public class TaobaoFarmBot {
             double dxR = (rng.nextInt(49) - 24) / (double) realW;
             swipeRatio(xr, syR, Math.max(0.001, Math.min(0.999, xr + dxR)), eyR, dur);
             swipes++;
-            sleep((rng.nextDouble() * 1.5 + 1.5));
+            sleep(0.8 + rng.nextDouble() * 0.8);
         }
         sleep(1.5);
         return swipes;

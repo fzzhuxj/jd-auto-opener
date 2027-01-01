@@ -86,6 +86,7 @@ public abstract class BaseTaskBot {
 
     public boolean isRunning() { return running; }
     public void requestStop() { stopRequested = true; }
+    public String currentStatusText() { return Prefs.getStatusKey(ctx, statusKey, "运行中"); }
 
     public void setMirror(String mirrorKey, String mirrorPrefix) {
         this.mirrorKey = mirrorKey;
@@ -138,7 +139,7 @@ public abstract class BaseTaskBot {
     }
 
     protected void checkStop() {
-        if (stopRequested || JdAccessibilityService.globalStopFlag) throw new StopException();
+        if (stopRequested || JdAccessibilityService.globalStopFlag || JdAccessibilityService.dangerStop) throw new StopException();
     }
 
     protected void sleep(double sec) {
@@ -149,10 +150,11 @@ public abstract class BaseTaskBot {
         long end = System.currentTimeMillis() + ms;
         while (System.currentTimeMillis() < end) {
             checkStop();
-            // 暂停时等待恢复
-            while (svc.isJobPaused()) {
+            // 暂停时等待恢复；若期间点了「停止」或命中安全护栏，立即退出等待
+            while (svc.isJobPaused() && !JdAccessibilityService.globalStopFlag && !JdAccessibilityService.dangerStop) {
                 try { Thread.sleep(500); } catch (InterruptedException e) { throw new StopException(); }
             }
+            checkStop();
             long remain = end - System.currentTimeMillis();
             try { Thread.sleep(Math.min(150, Math.max(20, remain))); }
             catch (InterruptedException e) { throw new StopException(); }
@@ -231,8 +233,17 @@ public abstract class BaseTaskBot {
         return ensurePkgForeground(pkgName, 3, Math.max(5.0, waitSec));
     }
 
+    /** 暂停期间所有动作（含返回/回桌面）一并挂起，避免来电时页面被继续切换。 */
+    protected void waitIfPaused() {
+        while (svc.isJobPaused() && !JdAccessibilityService.globalStopFlag && !JdAccessibilityService.dangerStop) {
+            try { Thread.sleep(300); } catch (InterruptedException e) { throw new StopException(); }
+        }
+        checkStop();
+    }
+
     protected void tapV(double vx, double vy) {
         checkStop();
+        waitIfPaused();
         float x = (float) (vx * realW / VW), y = (float) (vy * realH / VH);
         // 无障碍节点里偶发屏外/负坐标假节点，直接忽略，避免 GestureDescription 抛异常中断整条链
         if (x < 0 || y < 0 || x >= realW || y >= realH) {
@@ -259,6 +270,7 @@ public abstract class BaseTaskBot {
 
     protected void swipeV(double vx1, double vy1, double vx2, double vy2, long durMs) {
         checkStop();
+        waitIfPaused();
         svc.swipeReal((float) (vx1 * realW / VW), (float) (vy1 * realH / VH),
                 (float) (vx2 * realW / VW), (float) (vy2 * realH / VH), durMs);
         invalidate();
@@ -272,6 +284,7 @@ public abstract class BaseTaskBot {
 
     protected void back() {
         checkStop();
+        waitIfPaused();
         svc.pressBack();
         invalidate();
     }
@@ -283,6 +296,7 @@ public abstract class BaseTaskBot {
 
     protected void home() {
         checkStop();
+        waitIfPaused();
         svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
         invalidate();
     }

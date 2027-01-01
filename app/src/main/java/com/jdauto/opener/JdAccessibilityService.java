@@ -31,24 +31,63 @@ public class JdAccessibilityService extends AccessibilityService {
     private volatile Thread jobThread;
     private volatile boolean suiteStopRequested = false;
     private volatile boolean jobPaused = false;
+    private volatile boolean userPaused = false;
+    private volatile boolean callAutoPaused = false;
+    private volatile long callGoneSince = 0L;
+    private volatile long lastCallCheckAt = 0L;
     private volatile long lastStatusAt = 0L;
 
     public boolean isJobPaused() { return jobPaused; }
 
     public synchronized void pauseJob() {
+        userPaused = true;
+        callAutoPaused = false;
         jobPaused = true;
         android.util.Log.i("JdAutoBot", "任务已暂停");
         setFloating("⏸ 已暂停 · 点「继续」恢复\n" + currentStatusText());
+        try { FloatingWindow.get(this).syncPause(true, null); } catch (Exception ignored) {}
     }
 
     public synchronized void resumeJob() {
+        userPaused = false;
+        callAutoPaused = false;
+        callGoneSince = 0L;
         jobPaused = false;
         android.util.Log.i("JdAutoBot", "任务已继续");
         lastStatusAt = System.currentTimeMillis();
         setFloating("▶ 运行中 · " + currentStatusText());
+        try { FloatingWindow.get(this).syncPause(false, null); } catch (Exception ignored) {}
+    }
+
+    /** 检测到来电/通话时自动暂停；用户手动暂停优先，不被自动恢复覆盖。 */
+    private synchronized void pauseByCall(String reason) {
+        if (callAutoPaused || (jobPaused && userPaused)) return;
+        callAutoPaused = true;
+        jobPaused = true;
+        callGoneSince = 0L;
+        String msg = "📞 检测到" + reason + "，已自动暂停任务（通话结束后自动继续）";
+        android.util.Log.i("JdAutoBot", msg);
+        Prefs.setStatusKey(this, Prefs.KEY_SUITE_STATUS, msg);
+        setFloating(msg);
+        try { FloatingWindow.get(this).syncPause(true, "📞 通话中·已暂停"); } catch (Exception ignored) {}
+    }
+
+    private synchronized void resumeAfterCall() {
+        if (!callAutoPaused || userPaused) return;
+        callAutoPaused = false;
+        callGoneSince = 0L;
+        jobPaused = false;
+        lastStatusAt = System.currentTimeMillis();
+        android.util.Log.i("JdAutoBot", "📞 通话结束，任务自动继续");
+        setFloating("▶ 通话结束，任务已继续 · " + currentStatusText());
+        try { FloatingWindow.get(this).syncPause(false, null); } catch (Exception ignored) {}
     }
 
     public String currentStatusText() {
+        BaseTaskBot sub = activeSubBot;
+        if (sub != null) return sub.currentStatusText();
+        if (runningBot != null) return Prefs.getForestStatus(this);
+        if (runningTbBot != null) return Prefs.getTbStatus(this);
         return Prefs.getStatusKey(this, Prefs.KEY_SUITE_STATUS,
                 Prefs.getStatusKey(this, Prefs.KEY_JD_STATUS, "运行中"));
     }
@@ -73,9 +112,9 @@ public class JdAccessibilityService extends AccessibilityService {
                     boolean busy = (activeSubBot != null && activeSubBot.isRunning())
                             || (runningBot != null && runningBot.isRunning())
                             || (runningTbBot != null && runningTbBot.isRunning());
-                    if (busy) {
+                    if (busy && !jobPaused) {
                         long stale = System.currentTimeMillis() - lastStatusAt;
-                        if (stale > 90_000L) {
+                        if (lastStatusAt > 0L && stale > 90_000L) {
                             fw.update("⚠️ 可能卡住：无新动作 " + (stale / 1000) + " 秒\n" + currentStatusText());
                         } else {
                             fw.update("▶ 运行中 · " + currentStatusText());
@@ -98,6 +137,11 @@ public class JdAccessibilityService extends AccessibilityService {
 
     public void stopAnyBot() {
         globalStopFlag = true;
+        jobPaused = false;
+        userPaused = false;
+        callAutoPaused = false;
+        callGoneSince = 0L;
+        try { FloatingWindow.get(this).syncPause(false, null); } catch (Exception ignored) {}
         android.util.Log.i("JdAutoBot", "收到停止指令 runningBot=" + runningBot + " runningTbBot=" + runningTbBot + " activeSubBot=" + activeSubBot);
         synchronized (this) {
             suiteStopRequested = true;
@@ -132,13 +176,21 @@ public class JdAccessibilityService extends AccessibilityService {
         Prefs.clearNav(this);
         suiteStopRequested = false;
         globalStopFlag = false;
+        dangerStop = false;
+        dangerScreen = false;
         jobPaused = false;
+        userPaused = false;
+        callAutoPaused = false;
+        callGoneSince = 0L;
+        lastStatusAt = System.currentTimeMillis();
         jobThread = new Thread(() -> runJobLoop(job), "jdauto-job-" + job);
         jobThread.start();
         try {
             FloatingWindow.get(this).show("▶ 运行中 · " + job);
             mainHandler.removeCallbacks(heartbeat);
             mainHandler.postDelayed(heartbeat, 5000L);
+            mainHandler.removeCallbacks(callGuard);
+            mainHandler.postDelayed(callGuard, 1500L);
         } catch (Exception ignored) {}
     }
 
@@ -192,14 +244,17 @@ public class JdAccessibilityService extends AccessibilityService {
     }
 
     private void runAliChainInternal(boolean mirrorSuite) {
-        suiteStatus("【支付宝任务 1/2】开始蚂蚁庄园装扮抽抽乐…");
+        suiteStatus("【支付宝任务 1/3】开始蚂蚁庄园装扮抽抽乐…");
         runSubChild(new AlipayManorDrawBot(this), mirrorSuite, "【支付宝·庄园】");
         if (suiteStopRequested) return;
-        suiteStatus("【支付宝任务 2/2】开始支付宝芭芭农场…");
+        suiteStatus("【支付宝任务 2/3】开始蚂蚁庄园领饲料…");
+        runSubChild(new AlipayManorFeedBot(this), mirrorSuite, "【支付宝·领饲料】");
+        if (suiteStopRequested) return;
+        suiteStatus("【支付宝任务 3/3】开始支付宝芭芭农场…");
         runSubChild(new AlipayFarmBot(this), mirrorSuite, "【支付宝·农场】");
         if (!mirrorSuite) {
             Prefs.setStatusKey(this, Prefs.KEY_ALI_STATUS,
-                    suiteStopRequested ? "支付宝任务链已手动停止" : "支付宝任务链（庄园抽抽乐→芭芭农场）执行完毕");
+                    suiteStopRequested ? "支付宝任务链已手动停止" : "支付宝任务链（庄园抽抽乐→领饲料→芭芭农场）执行完毕");
         }
     }
 
@@ -228,6 +283,7 @@ public class JdAccessibilityService extends AccessibilityService {
             if ("zdd".equals(job)) { runSubChild(new ZddGuangguangBot(this), false, ""); return; }
             if ("zdd_balls".equals(job)) { runSubChild(new ZddGuangguangBot(this, true), false, ""); return; }
             if ("manor".equals(job)) { runSubChild(new AlipayManorDrawBot(this), false, ""); return; }
+            if ("manorfeed".equals(job)) { runSubChild(new AlipayManorFeedBot(this), false, ""); return; }
             if ("alimember".equals(job)) { runSubChild(new AlipayMemberBot(this), false, ""); return; }
             if ("alifarm".equals(job)) { runSubChild(new AlipayFarmBot(this), false, ""); return; }
             if ("jdchain".equals(job)) { runJdChainInternal(false); return; }
@@ -259,7 +315,7 @@ public class JdAccessibilityService extends AccessibilityService {
                 if (!suiteStopRequested) {
                     sleepQuiet(3000);
                     Prefs.clearNav(this);
-                    suiteStatus("【全套 4/4】支付宝：庄园抽抽乐 + 支付宝芭芭农场…");
+                    suiteStatus("【全套 4/4】支付宝：庄园抽抽乐 + 领饲料 + 支付宝芭芭农场…");
                     try { runAliChainInternal(true); } catch (Throwable t) {
                         Prefs.setStatusKey(this, Prefs.KEY_ALI_STATUS, "支付宝任务链异常结束：" + t.getMessage());
                     }
@@ -281,7 +337,11 @@ public class JdAccessibilityService extends AccessibilityService {
             activeSubBot = null;
             jobThread = null;
             jobPaused = false;
+            userPaused = false;
+            callAutoPaused = false;
+            callGoneSince = 0L;
             mainHandler.removeCallbacks(heartbeat);
+            mainHandler.removeCallbacks(callGuard);
             try { FloatingWindow.get(this).hide(); } catch (Exception ignored) {}
             try { performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME); } catch (Exception ignored) {}
         }
@@ -315,6 +375,7 @@ public class JdAccessibilityService extends AccessibilityService {
                 runningTbBot = null;
             }
         }, "taobao-farm-thread");
+        lastStatusAt = System.currentTimeMillis();
         botThread.start();
     }
 
@@ -339,6 +400,7 @@ public class JdAccessibilityService extends AccessibilityService {
                 runningBot = null;
             }
         }, "forest-bot-thread");
+        lastStatusAt = System.currentTimeMillis();
         botThread.start();
     }
 
@@ -378,10 +440,14 @@ public class JdAccessibilityService extends AccessibilityService {
 
                         @Override
                         public void onFailure(int errorCode) {
+                            if (android.util.Log.isLoggable("JdAutoBot", android.util.Log.WARN)) {
+                                android.util.Log.w("JdAutoBot", "无障碍截图失败 errorCode=" + errorCode);
+                            }
                             latch.countDown();
                         }
                     });
         } catch (Exception e) {
+            android.util.Log.w("JdAutoBot", "无障碍截图异常 " + e);
             return null;
         }
         try {
@@ -389,7 +455,48 @@ public class JdAccessibilityService extends AccessibilityService {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        if (holder[0] == null) {
+            // 系统拒绝无障碍截图（errorCode=3）时，降级从电脑本地 ADB 桥接取实时屏幕。
+            // 桥接未启动或不可达则返回 null，不影响其余无截图功能。
+            return takeBridgeScreenshot();
+        }
         return holder[0];
+    }
+
+    private volatile long lastBridgeLogAt = 0L;
+
+    /** 本地调试兜底：按需请求电脑 ADB 桥接抓一帧实时屏幕，避免拿到过期画面。 */
+    private synchronized android.graphics.Bitmap takeBridgeScreenshot() {
+        try {
+            java.io.File dir = getExternalFilesDir(null);
+            if (dir == null) return null;
+            java.io.File shot = new java.io.File(dir, "shot.png");
+            java.io.File req = new java.io.File(dir, "req.txt");
+            if (shot.exists() && !shot.delete()) return null;
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(req, true);
+            fos.write("1\n".getBytes());
+            fos.close();
+            for (int i = 0; i < 60; i++) {
+                Thread.sleep(100);
+                if (!shot.exists() || shot.length() < 10000) continue;
+                android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(shot.getAbsolutePath());
+                if (bmp == null) continue;
+                if (System.currentTimeMillis() - lastBridgeLogAt > 5000) {
+                    lastBridgeLogAt = System.currentTimeMillis();
+                    android.util.Log.i("JdAutoBot", "按需桥接截图生效 " + bmp.getWidth() + "x" + bmp.getHeight()
+                            + " wait=" + (i + 1) * 100 + "ms");
+                }
+                return bmp;
+            }
+            if (System.currentTimeMillis() - lastBridgeLogAt > 5000) {
+                lastBridgeLogAt = System.currentTimeMillis();
+                android.util.Log.w("JdAutoBot", "按需桥接截图超时（电脑桥接未启动？）");
+            }
+            return null;
+        } catch (Exception e) {
+            android.util.Log.w("JdAutoBot", "按需桥接截图异常 " + e);
+            return null;
+        }
     }
 
     public int[] getRealScreenSize() {
@@ -405,7 +512,162 @@ public class JdAccessibilityService extends AccessibilityService {
         return new int[]{dm.widthPixels, dm.heightPixels};
     }
 
+    // ============ 全局安全护栏：绝不允许自动化在支付/充值/下单页注入任何点击 ============
+    public static volatile boolean dangerStop = false;
+    private static final String[] DANGER_KW = {
+            "付款方式", "支付密码", "确认支付", "立即付款", "确认付款", "充值号码",
+            "内付款", "收银台", "选择支付方式", "订单支付", "快捷支付", "确认下单",
+            "提交订单", "请付款", "支付金额", "支付订单",
+            // 京东话费充值/面额页（曾误入 ¥200 充值倒计时页），提前拦住
+            "使用京豆抵扣充值", "充话费享免单", "充多少免多少", "请选择优惠"
+    };
+    private volatile long lastDangerScanAt = 0L;
+    private volatile boolean dangerScreen = false;
+
+    /** 用当前窗口无障碍节点快速识别支付/充值结算页；命中即全局停机并拒绝手势。 */
+    public boolean isDangerScreen() {
+        if (dangerStop) return true;
+        long now = System.currentTimeMillis();
+        if (now - lastDangerScanAt < 450) return dangerScreen;
+        lastDangerScanAt = now;
+        try {
+            StringBuilder sb = new StringBuilder(2048);
+            int[] budget = new int[600]; // 最多遍历 600 个节点，保证每次点击前检测足够快
+            for (AccessibilityNodeInfo root : allWindowRoots()) {
+                if (root == null || budget[0] <= 0) break;
+                collectTextFast(root, sb, budget, 0);
+                if (budget[0] <= 0) break;
+            }
+            String all = sb.toString();
+            for (String kw : DANGER_KW) {
+                if (all.contains(kw)) {
+                    dangerScreen = true;
+                    dangerStop = true;
+                    String msg = "⚠️ 安全护栏：检测到支付/充值页面（" + kw + "），已紧急停止全部任务，未执行任何付款";
+                    android.util.Log.e("JdAutoBot", msg);
+                    Prefs.setStatusKey(this, Prefs.KEY_SUITE_STATUS, msg);
+                    Prefs.setStatusKey(this, Prefs.KEY_JD_STATUS, msg);
+                    Prefs.setStatusKey(this, Prefs.KEY_ALI_STATUS, msg);
+                    setFloating("⛔ " + msg);
+                    stopAnyBot();
+                    return true;
+                }
+            }
+            dangerScreen = false;
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private void collectTextFast(AccessibilityNodeInfo n, StringBuilder sb, int[] budget, int depth) {
+        if (n == null || budget[0] <= 0 || depth > 28) return;
+        budget[0]--;
+        CharSequence t = n.getText();
+        if (t != null && t.length() > 0) sb.append(t).append('|');
+        CharSequence d = n.getContentDescription();
+        if (d != null && d.length() > 0) sb.append(d).append('|');
+        int count = n.getChildCount();
+        for (int i = 0; i < count && budget[0] > 0; i++) {
+            collectTextFast(n.getChild(i), sb, budget, depth + 1);
+        }
+    }
+
+    // ============ 来电/通话自动暂停：系统电话、微信电话、钉钉电话 ============
+    /** 这类包只用于通话界面，出现即视为电话，不需要再找文字特征。 */
+    private static final String[] CALL_PURE_PKGS = {
+            "com.android.incallui", "com.android.phone", "com.android.server.telecom",
+            "com.android.telecom", "com.miui.telephony.incallui"
+    };
+    /** 拨号盘/通讯录也用这些包，必须同时看到通话按钮文字才算正在通话，避免查号码误暂停。 */
+    private static final String[] CALL_DIALER_PKGS = {
+            "com.android.dialer", "com.google.android.dialer", "com.miui.dialer",
+            "com.miui.telephony", "com.huawei.contacts", "com.oppo.contacts",
+            "com.vivo.contacts", "com.samsung.android.dialer"
+    };
+    /** 通话页强特征，普通聊天页/拨号盘不会出现，避免误暂停。 */
+    private static final String[] CALL_STRONG_KW = {
+            "挂断", "结束通话", "通话中", "语音通话中", "视频通话中", "正在呼叫",
+            "呼叫中", "正在拨号", "拨号中", "通话计时", "免提", "扬声器", "接听来电", "拒接"
+    };
+
+    private static boolean inArray(String[] arr, String p) {
+        if (p == null || p.isEmpty()) return false;
+        for (String s : arr) if (p.equals(s)) return true;
+        return false;
+    }
+
+    /** 定时巡检当前窗口，识别到来电/通话就自动暂停，通话结束后自动恢复。 */
+    private final Runnable callGuard = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                if (isAnyBotRunning() || callAutoPaused) checkCallScreen();
+            } catch (Throwable ignored) {}
+            mainHandler.postDelayed(this, 1500L);
+        }
+    };
+
+    private void checkCallScreen() {
+        long now = System.currentTimeMillis();
+        if (now - lastCallCheckAt < 1100L) return;
+        lastCallCheckAt = now;
+        String hit = findCallEvidence();
+        if (hit != null) {
+            callGoneSince = 0L;
+            if (!callAutoPaused) pauseByCall(hit);
+        } else if (callAutoPaused) {
+            if (callGoneSince == 0L) callGoneSince = now;
+            else if (now - callGoneSince >= 3500L) resumeAfterCall();
+        }
+    }
+
+    private String findCallEvidence() {
+        if (inArray(CALL_PURE_PKGS, foregroundPackage)) return "系统电话";
+        try {
+            java.util.List<AccessibilityWindowInfo> wins = getWindows();
+            if (wins == null) return null;
+            for (AccessibilityWindowInfo w : wins) {
+                if (w == null || w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+                AccessibilityNodeInfo root = w.getRoot();
+                if (root == null) continue;
+                String pkg = root.getPackageName() == null ? "" : root.getPackageName().toString();
+                if (inArray(CALL_PURE_PKGS, pkg)) return "系统电话";
+                boolean dialer = inArray(CALL_DIALER_PKGS, pkg);
+                boolean wechat = "com.tencent.mm".equals(pkg);
+                boolean dingtalk = "com.alibaba.android.dingtalk".equals(pkg)
+                        || "com.dingtalk".equals(pkg);
+                if (!dialer && !wechat && !dingtalk) continue;
+                StringBuilder sb = new StringBuilder(1024);
+                int[] budget = new int[400];
+                collectTextFast(root, sb, budget, 0);
+                String all = sb.toString();
+                for (String kw : CALL_STRONG_KW) {
+                    if (all.contains(kw)) {
+                        String name = dialer ? "系统电话" : (wechat ? "微信电话" : "钉钉电话");
+                        return name + "（" + kw + "）";
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /** 暂停期间挂起手势注入，恢复后继续；停止/安全护栏命中则立即放弃本次手势。 */
+    private boolean waitWhilePaused() {
+        long waited = 0L;
+        while (jobPaused && !dangerStop && !globalStopFlag) {
+            try { Thread.sleep(200); } catch (InterruptedException e) { return false; }
+            waited += 200L;
+            if (waited > 30 * 60 * 1000L) return false;
+        }
+        return !dangerStop && !globalStopFlag;
+    }
+
     public boolean tapReal(float x, float y) {
+        if (isDangerScreen()) {
+            android.util.Log.w("JdAutoBot", "安全护栏拦截点击 " + (int) x + "," + (int) y);
+            return false;
+        }
+        if (!waitWhilePaused()) return false;
         Path path = new Path();
         path.moveTo(x, y);
         return dispatchSync(new GestureDescription.Builder()
@@ -413,6 +675,8 @@ public class JdAccessibilityService extends AccessibilityService {
     }
 
     public boolean swipeReal(float x1, float y1, float x2, float y2, long durationMs) {
+        if (isDangerScreen()) return false;
+        if (!waitWhilePaused()) return false;
         Path path = new Path();
         path.moveTo(x1, y1);
         path.lineTo(x2, y2);
@@ -479,6 +743,8 @@ public class JdAccessibilityService extends AccessibilityService {
     @Override
     public void onDestroy() {
         mainHandler.removeCallbacks(wakePathGuard);
+        mainHandler.removeCallbacks(callGuard);
+        mainHandler.removeCallbacks(heartbeat);
         if (instance == this) instance = null;
         super.onDestroy();
     }
@@ -696,8 +962,11 @@ public class JdAccessibilityService extends AccessibilityService {
     public void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        lastStatusAt = System.currentTimeMillis();
         Prefs.clearNav(this);
         mainHandler.removeCallbacks(wakePathGuard);
         mainHandler.postDelayed(wakePathGuard, 1200L);
+        mainHandler.removeCallbacks(callGuard);
+        mainHandler.postDelayed(callGuard, 1500L);
     }
 }

@@ -44,7 +44,13 @@ public class ForestBot {
     private static final String[] TASK_KW = {"签到", "市集", "淘宝", "找不停", "果园", "快手", "逛一逛", "守护"};
     private static final String[] SKIP_KW = {"兑换", "游戏", "消耗", "限时", "居民订单", "去下单", "今日头条", "百度"};
     /** 用户明确不做的外部跳转任务（今日头条、百度），标题漏读时按同行 OCR 兜底排除 */
-    private static final String[] EXCLUDED_APP_KW = {"今日头条", "百度"};
+    // 用户红线：不碰下单/充值/游戏闯关/消耗类，也不跳今日头条、百度
+    private static final String[] EXCLUDED_APP_KW = {
+            "今日头条", "百度", "下单", "购买", "充值", "支付",
+            "玩游戏", "玩一玩", "玩一场", "闯关", "马上玩",
+            "奇幻果园", "肥鹅", "梦幻消除", "水世界", "几何王国", "龙迹",
+            "农场上车车", "消消瓜果", "能量雨", "开心消消乐"
+    };
 
     private final JdAccessibilityService svc;
     private final Context ctx;
@@ -99,7 +105,7 @@ public class ForestBot {
     public void requestStop() { stopRequested = true; }
 
     private void checkStop() {
-        if (stopRequested || JdAccessibilityService.globalStopFlag) throw new StopException();
+        if (stopRequested || JdAccessibilityService.globalStopFlag || JdAccessibilityService.dangerStop) throw new StopException();
     }
 
     private void sleep(long ms) {
@@ -609,20 +615,11 @@ public class ForestBot {
                 continue;
             }
 
-            // 支付宝现在点「蚂蚁森林」可能默认落到小队版森林（有「返回个人版森林」「小队能量」），
-            // 必须先点回个人版，否则后面连续 back() 会直接退穿到桌面
-            List<N> backPersonal = textNodes("返回个人版森林", false, true);
-            if (backPersonal.isEmpty()) backPersonal = textNodes("返回个人版森林", false, false);
-            if (!backPersonal.isEmpty()) {
-                status(tag + "：当前在小队版森林，点「返回个人版森林」…");
-                tapV(backPersonal.get(0).cx, backPersonal.get(0).cy);
-                sleep(2800);
-                continue;
-            }
-
             List<OcrEngine.Line> ls = lotteryOcrLines();
             // 只用当前屏幕实际渲染出的文字判断，避免被覆盖在森林主页上的弹窗骗过
             if (isForestHomeLines(ls)) return true;
+
+            // 组队版森林页就是森林主页，正常收能量；绝不点击「组队版」页签或任何返回个人版入口
 
             // 支付宝首页特征：「扫一扫 + 收付款」同时可见（顶部横幅浮动不影响这两个固定入口）
             if (ocrHas(ls, "扫一扫") && ocrHas(ls, "收付款")) {
@@ -699,8 +696,9 @@ public class ForestBot {
 
     private boolean isForestHomeLines(List<OcrEngine.Line> ls) {
         if (ls == null || ls.isEmpty() || isRewardPopupLines(ls)) return false;
-        if (ocrHas(ls, "成员管理") || ocrHas(ls, "绿洲乐园") || ocrHas(ls, "今日已开绿洲宝箱")
-                || ocrHas(ls, "返回个人版森林") || ocrHas(ls, "小队能量")) return false;
+        // 组队版森林主页同样有「小队能量」「森林广场/背包/领奖励」，能量球可直接收，
+        // 不能再把「小队能量」当排除项，也不要点「返回个人版森林」
+        if (ocrHas(ls, "成员管理") || ocrHas(ls, "绿洲乐园") || ocrHas(ls, "今日已开绿洲宝箱")) return false;
         boolean square = ocrHas(ls, "森林广场");
         boolean bag = ocrHas(ls, "背包");
         boolean reward = ocrHas(ls, "领奖励");
@@ -897,6 +895,18 @@ public class ForestBot {
                 out.add(new Btn(t, n.cx, n.cy, findRowTitleOcr(ocr, n.cx, n.cy)));
             }
         }
+        // H5 任务列表的「立即领取/去领取」有时没有原生节点，用 OCR 精确匹配兜底
+        if (ocr != null) {
+            for (OcrEngine.Line l : ocr) {
+                String t = l.text == null ? "" : l.text.trim();
+                if (!t.equals("立即领取") && !t.equals("去领取")) continue;
+                if (l.cx() < 850 || l.cy() < 500 || l.cy() > 2720) continue;
+                if (!isPopupActionButton(l.cx(), l.cy())) continue;
+                boolean dup = false;
+                for (Btn b : out) if (Math.abs(b.y - l.cy()) < 45) { dup = true; break; }
+                if (!dup) out.add(new Btn(t, l.cx(), l.cy(), findRowTitleOcr(ocr, l.cx(), l.cy())));
+            }
+        }
         if (includeLotteryTpl) {
             // 顶部「森林寻宝 → 去抽奖」在固定卡片右上角；列表里同名的「去抽奖」是小游戏，不能点
             // 放在候选最前面，避免普通浏览任务耗尽轮次后寻宝线整个被漏掉
@@ -1040,7 +1050,7 @@ public class ForestBot {
             return;
         }
         Map<String, Integer> btnTries = new HashMap<>();
-        int recoverFails = 0, lotteryRuns = 0, emptyScrolls = 0;
+        int recoverFails = 0, lotteryRuns = 0, emptyScrolls = 0, sameSig = 0;
         String lastEmptySig = null;
         popupResetScroll();
 
@@ -1078,8 +1088,16 @@ public class ForestBot {
             // 每轮奖励阶段最多进 2 次「森林寻宝」，避免任务做完后反复空进抽奖页
             List<Btn> btns = popupCurrentButtons(lotteryRuns < 2, ls);
             Btn pick = null;
+            // 优先清掉当前屏所有「立即领取/去领取」：这些是已完成待领的能量，不用跳外部 App
             for (Btn cand : btns) {
-                // 用户明确不做今日头条、百度跳转：标题漏读时按同一行附近文字兜底排除
+                if (!"立即领取".equals(cand.kind) && !"去领取".equals(cand.kind)) continue;
+                if (isExcludedRow(ls, cand)) continue;
+                String key = matchTriedKey(btnTries, cand);
+                int cnt = btnTries.containsKey(key) ? btnTries.get(key) : 0;
+                if (cnt < 2) { pick = cand; btnTries.put(key, cnt + 1); break; }
+            }
+            if (pick == null) for (Btn cand : btns) {
+                // 用户红线：不跳今日头条/百度，不碰下单购买充值与游戏
                 if (isExcludedRow(ls, cand)) continue;
                 String key = matchTriedKey(btnTries, cand);
                 boolean hasTitle = cand.title != null && !cleanTitleKey(cand.title).isEmpty();
@@ -1102,7 +1120,9 @@ public class ForestBot {
                     StringBuilder sb = new StringBuilder();
                     for (Btn b : btns) sb.append(b.kind).append('@').append((int) b.y / 30).append(',');
                     String sig = sb.toString();
-                    if (sig.equals(lastEmptySig) || emptyScrolls >= 10) {
+                    if (sig.equals(lastEmptySig)) sameSig++; else sameSig = 0;
+                    // 弹窗有 4 页以上，连续 3 屏无新按钮或滚满 18 次才收工，避免漏掉下半页「立即领取」
+                    if (sameSig >= 3 || emptyScrolls >= 18) {
                         status("领奖弹窗已无新的可做按钮，结束领奖");
                         break;
                     }
@@ -1115,6 +1135,7 @@ public class ForestBot {
 
             lastEmptySig = null;
             emptyScrolls = 0;
+            sameSig = 0;
             Btn b = pick;
             status("领奖中：处理「" + b.kind + "」" + (b.title.isEmpty() ? "" : "（" + b.title + "）") + "…");
             if ("立即领取".equals(b.kind)) {
@@ -1249,6 +1270,7 @@ public class ForestBot {
             String ts = titleLine != null ? titleLine.text.trim() : bs;
             // 用户明确不做今日头条、百度跳转；也不碰下单/购买/充值类
             if (titleHasExcluded(ts) || titleHasExcluded(bs)) continue;
+            if (bs.equals("马上玩")) continue; // 「马上玩」全是小游戏，按红线不碰
             if (ts.contains("下单") || ts.contains("购买") || ts.contains("充值") || ts.contains("支付")) continue;
             String ck = cleanTitleKey(ts);
             if (ck.length() < 2) ck = cleanTitleKey(bs);

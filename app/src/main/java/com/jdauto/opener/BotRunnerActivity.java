@@ -12,7 +12,7 @@ import android.view.WindowManager;
 
 /**
  * 通用任务启动器：唤醒屏幕并调用无障碍服务里的 startJob(job)。
- * 支持 job：all（全套）、jdchain / jd_bean / jd_ms / zdd、alichain / manor / alifarm / alimember、forest、taobao。
+ * 支持 job：all（全套）、jdchain / jd_bean / jd_ms / zdd、alichain / manor / manorfeed / alifarm / alimember、forest、taobao。
  */
 public class BotRunnerActivity extends Activity {
     private PowerManager.WakeLock wakeLock;

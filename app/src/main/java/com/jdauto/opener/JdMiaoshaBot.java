@@ -2,8 +2,10 @@ package com.jdauto.opener;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** 移植 jd_miaosha_bean.py：秒杀页「赚更多京豆」任务卡，严格限制在安全浏览范围内。 */
@@ -15,15 +17,18 @@ public class JdMiaoshaBot extends BaseTaskBot {
             "开白条", "白条提额", "白条借款", "白条取现", "白条开通", "白条申请",
             "玩一玩", "通过1关", "通过一关", "访问互动游戏", "小游戏", "一步两步",
             "盲盒", "游戏", "邀好友", "邀请好友", "挪车", "消消", "掼蛋", "斗地主",
-            // 用户确认排除：需真实加购/桌面小组件的同类任务
-            "领券享全场优惠", "浏览优选好物专场", "逛页面浏览商品", "浏览活动页商品",
-            "加购5款商品", "加购5个商品", "选择5个商品", "选擇5个商品", "挑选商品",
-            "5个商品", "5款商品", "浏览15秒", "加购", "选择5", "选擇5", "浏览会场并加购",
+            // 加购/桌面小组件类红线始终生效，即便副标题带「浏览15秒」也不做
+            "加购5款商品", "加购5个商品", "加购", "浏览会场并加购", "挑选商品",
             // 用户确认排除：下载京东健康 app 类任务；看病买药频道会跳商品流反复卡住
             "京东健康", "下载京东", "看病买药"
     };
+    // 仅在「非浏览15秒」任务上生效：用户已明确放行浏览15秒那几条（点击/选择5个商品 + 浏览15秒）
+    private static final String[] SKIP_UNLESS_BROWSE15 = {
+            "领券享全场优惠", "浏览优选好物专场", "逛页面浏览商品", "浏览活动页商品",
+            "选择5个商品", "选擇5个商品", "5个商品", "5款商品", "选择5", "选擇5", "浏览15秒"
+    };
     private static final String[] ALLOW_BROWSE_KW = {
-            "浏览页面", "浏览优选", "逛", "看看", "精选",
+            "浏览页面", "浏览优选", "逛", "看看", "精选", "浏览15秒",
             "逛精选活动", "逛好物京豆", "逛活动领大额京豆", "逛逛PLUS会员中心", "浏览6s"
     };
 
@@ -573,11 +578,37 @@ public class JdMiaoshaBot extends BaseTaskBot {
         return r.act + "|" + taskKey(r.name);
     }
 
+    /** 绝对红线：支付/下单/金融/游戏，即便按钮是「去浏览/去刮卡」也绝不碰。 */
+    private static final String[] SKIP_HARD = {
+            "下单", "付款", "支付", "充值", "借款", "贷款", "基金", "金条", "理财", "开卡", "开通",
+            "开白条", "白条提额", "白条借款", "白条取现", "白条开通", "白条申请",
+            "玩一玩", "通过1关", "通过一关", "访问互动游戏", "小游戏", "一步两步",
+            "盲盒", "游戏", "邀好友", "邀请好友", "挪车", "消消", "掼蛋", "斗地主"
+    };
+
+    /** 用户要求：当前面板所有「去浏览」「去刮卡」按钮任务都必须完成；只有绝对红线才拦。 */
+    private static boolean isBrowseOrScratchAct(String act) {
+        return "去浏览".equals(act) || "去浏览?".equals(act) || "去刮卡".equals(act);
+    }
+
+    /** 需要点开多个商品的任务（含浏览15秒 / 点击5个商品 / 选择5个商品 / 加购5个商品）。 */
+    private static boolean isProductClickTask(String name) {
+        return name != null && (name.contains("浏览15秒") || name.contains("5个商品")
+                || name.contains("5款商品") || name.contains("5个品"));
+    }
+
+    private static boolean shouldSkipRow(Row r) {
+        if (r == null || r.name == null) return true;
+        if (containsAny(r.name, SKIP_HARD) || containsAny(r.act, SKIP_HARD)) return true;
+        if (isBrowseOrScratchAct(r.act)) return false;
+        return containsAny(r.name, SKIP_KW) || containsAny(r.name, SKIP_UNLESS_BROWSE15);
+    }
+
     /** 安全边界：只做明确的「去浏览 / 去刮卡」，「去完成」几乎都是小游戏/邀请/下单，一律不碰。 */
     private List<Row> todoFrom(List<Row> rows, Set<String> doneNames) {
         List<Row> todo = new ArrayList<>();
         for (Row r : rows) {
-            if (containsAny(r.name, SKIP_KW) || containsAny(r.act, SKIP_KW)) continue;
+            if (shouldSkipRow(r)) continue;
             if (("去浏览".equals(r.act) || "去刮卡".equals(r.act) || "去浏览?".equals(r.act))
                     && !doneNames.contains(doneKey(r))) todo.add(r);
         }
@@ -586,6 +617,91 @@ public class JdMiaoshaBot extends BaseTaskBot {
 
     private String statStr() {
         return "浏览 " + statBrowse + "，刮卡 " + statScratch + "，跳过 " + statSkip;
+    }
+
+    /** 「继续浏览N秒」倒计时页：只停留并温和滑动商品流，绝不点进商品详情打断计时。 */
+    private void browseTimerLanding() {
+        status("【秒杀京豆】检测到「继续浏览N秒」倒计时页，改为停留浏览…");
+        long deadline = System.currentTimeMillis() + 23_000L;
+        int swipes = 0;
+        while (System.currentTimeMillis() < deadline) {
+            checkStop();
+            String ct = joinAll(ocr());
+            if (ct.contains("已完成") || ct.contains("点击立即返回") || ct.contains("任务完成")) {
+                sleep(1.0);
+                break;
+            }
+            swipeV(VW * 0.5, VH * 0.72, VW * 0.5, VH * 0.48, 420);
+            swipes++;
+            sleep(2.2);
+        }
+        status("【秒杀京豆】倒计时浏览结束，滑动 " + swipes + " 次");
+    }
+
+    /** 「点击/选择5个商品且浏览15秒」落地页：先区分倒计时浏览与多商品点击两类。 */
+    private void browse15Landing(String taskName) {
+        String first = joinAll(ocr());
+        // 「浏览页面挑选商品」落地页是「继续浏览N秒」倒计时，提示可能一闪而过，按任务名直接判定
+        if ((taskName != null && taskName.contains("浏览页面挑选商品"))
+                || first.contains("继续浏览") || first.contains("浏览倒计时")) {
+            browseTimerLanding();
+            return;
+        }
+        status("【秒杀京豆】浏览15秒任务，开始商品浏览…");
+        long deadline = System.currentTimeMillis() + 20_000L;
+        int tapped = 0, swipes = 0;
+        Set<String> clickedTitles = new HashSet<>();
+        while (System.currentTimeMillis() < deadline) {
+            checkStop();
+            List<Item> cur = ocr();
+            String ct = joinAll(cur);
+            if (ct.contains("任务完成") || ct.contains("浏览完成") || ct.contains("已完成")) {
+                sleep(1.0);
+                break;
+            }
+            if (tapped < 5) {
+                Item card = findProductCard(cur, clickedTitles);
+                if (card != null) {
+                    clickedTitles.add(card.label.trim());
+                    tapped++;
+                    status("【秒杀京豆】浏览15秒：点开第 " + tapped + " 个商品");
+                    tapV(card.cx(), card.cy());
+                    sleep(2.6);
+                    back();
+                    sleep(0.7);
+                    // 若还停在商品详情页，再按一次返回，确保后续点到的是列表里的不同商品
+                    String backText = joinAll(ocr());
+                    if (containsAny(backText, "立即购买", "加入购物车", "到手价", "查看详情")) {
+                        back();
+                        sleep(0.7);
+                    }
+                    swipeV(VW * 0.5, VH * 0.72, VW * 0.5, VH * 0.52, 380);
+                    sleep(0.5);
+                    continue;
+                }
+            }
+            swipeV(VW * 0.5, VH * 0.80, VW * 0.5, VH * 0.48, 420);
+            swipes++;
+            sleep(1.2);
+        }
+        status("【秒杀京豆】浏览15秒结束：点开 " + tapped + " 个不同商品，滑动 " + swipes + " 次");
+    }
+
+    private Item findProductCard(List<Item> bs, Set<String> clicked) {
+        String[] ban = {"加购", "购物车", "购买", "立即", "抢购", "抢", "¥", "￥", "元", "折",
+                "券", "支付", "下单", "领", "刮卡", "浏览", "秒杀", "签到", "登录", "搜索",
+                "首页", "返回", "我的", "关注", "分享", "排序", "评价", "详情", "客服",
+                "已选", "规格", "配送", "满", "减", "包邮", "限时", "兑", "赚"};
+        for (Item b : bs) {
+            if (!b.valid()) continue;
+            String t = b.label.trim();
+            if (t.length() < 5 || t.length() > 60) continue;
+            if (clicked.contains(t)) continue;
+            if (b.cx() < 120 || b.cx() > VW - 120 || b.cy() < 900 || b.cy() > VH - 400) continue;
+            if (containsAny(t, ban)) continue;
+            return b;
+        }
+        return null;
     }
 
     @Override
@@ -614,6 +730,7 @@ public class JdMiaoshaBot extends BaseTaskBot {
         status("【秒杀京豆】已进入任务卡，开始处理");
 
         Set<String> doneNames = new HashSet<>();
+        Map<String, Integer> retryCount = new HashMap<>();
         for (int rnd = 0; rnd < maxRounds; rnd++) {
             checkStop();
             if (!isJd() && !restoreCard()) { status("【秒杀京豆】不在京东且恢复任务卡失败，结束本段"); return 1; }
@@ -705,7 +822,7 @@ public class JdMiaoshaBot extends BaseTaskBot {
 
             Row r = todo.get(0);
             String shortName = r.name.substring(0, Math.min(20, r.name.length()));
-            if (containsAny(r.name, SKIP_KW)) {
+            if (shouldSkipRow(r)) {
                 status("【秒杀京豆】安全边界跳过：" + shortName);
                 if (!r.name.isEmpty()) doneNames.add(doneKey(r));
                 statSkip++;
@@ -747,7 +864,8 @@ public class JdMiaoshaBot extends BaseTaskBot {
                     }
                     break;
                 }
-                sleep(6.5);
+                if (isProductClickTask(r.name)) browse15Landing(r.name);
+                else sleep(6.5);
             } else if ("去刮卡".equals(r.act)) {
                 statScratch++;
                 sleep(2.0);
@@ -771,7 +889,17 @@ public class JdMiaoshaBot extends BaseTaskBot {
                 Pos p = findText(bs, "全部任务", true);
                 if (p != null && tapPanelEntry(p)) { /* 已等待面板展开 */ }
             }
-            if (!r.name.isEmpty()) doneNames.add(doneKey(r));
+            if (!r.name.isEmpty()) {
+                // 带 (x/y) 进度的「去浏览」任务没推进就不能当成已完成，允许重试，最多 5 次防死循环
+                boolean counted = r.name.matches(".*[（(]\\d+\\s*/\\s*\\d+[）)].*");
+                if (!counted) {
+                    doneNames.add(doneKey(r));
+                } else {
+                    int tries = retryCount.getOrDefault(doneKey(r), 0) + 1;
+                    retryCount.put(doneKey(r), tries);
+                    if (tries >= 5) doneNames.add(doneKey(r));
+                }
+            }
         }
         status("【秒杀京豆】达到最大轮数，结束（" + statStr() + "）");
         return 0;

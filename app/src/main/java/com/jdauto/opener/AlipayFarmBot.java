@@ -46,13 +46,16 @@ public class AlipayFarmBot extends BaseTaskBot {
         new TaskCfg("逛助农好货得肥料", new String[]{"去完成", "去逛逛"}, "browse", 16),
         new TaskCfg("逛一逛金豆乐园", new String[]{"去完成", "去逛逛"}, "stay", 5),
         new TaskCfg("逛一逛快手", new String[]{"去完成", "去逛逛"}, "external", 6),
+        // 支付宝金豆/金豆夺宝：任务文案会带 (0/1) 进度，OCR 偶发把「攒」读成「赞」，按前缀识别
         new TaskCfg("去支付宝金豆夺宝签到", new String[]{"去完成", "去逛逛"}, "jd_sign", 3),
         new TaskCfg("从支付宝首页访问金豆", new String[]{"去完成", "去逛逛"}, "jd_home", 3),
-        new TaskCfg("去金豆夺宝攒3000豆", new String[]{"去完成", "去逛逛"}, "jd_sign", 3),
+        new TaskCfg("去金豆夺宝", new String[]{"去完成", "去逛逛"}, "jd_collect", 3),
         new TaskCfg("逛一逛美团领福利", new String[]{"去逛逛", "去完成"}, "external", 5),
-        new TaskCfg("逛好物最高得3000肥", new String[]{"去完成", "去逛逛"}, "browse15", 0),
-        new TaskCfg("逛好物最高得", new String[]{"去逛逛", "继续逛"}, "browse15_multi", 0),
-        new TaskCfg("逛好物立得1000肥料", new String[]{"去完成", "去逛逛"}, "browse", 16),
+        // 逛好物：落地页是「浏览得奖励」，必须先浏览满 15 秒再点「立即领」，只浏览不下单
+        new TaskCfg("逛好物最高得", new String[]{"去逛逛", "去完成", "继续逛"}, "haowu", 0),
+        new TaskCfg("逛好物立得1000肥料", new String[]{"去完成", "去逛逛", "继续逛"}, "haowu", 0),
+        // 兜底：OCR 把「1500肥料」拆行或读错时，仍能靠「逛好物」前缀命中
+        new TaskCfg("逛好物", new String[]{"去逛逛", "去完成", "继续逛"}, "haowu", 0),
         new TaskCfg("玩一玩农场上车车", new String[]{"去完成"}, "play30", 32),
         new TaskCfg("玩30s奖励500肥", new String[]{"去完成"}, "play30", 32),
         new TaskCfg("上新啦！抽千元红包", new String[]{"继续玩"}, "stay", 7),
@@ -122,7 +125,7 @@ public class AlipayFarmBot extends BaseTaskBot {
                 double cx = c.cx(), cy = c.cy();
                 boolean bHit = false;
                 for (String k : btnKws) if (c.label.contains(k)) { bHit = true; break; }
-                if (bHit && cx > 900 && Math.abs(cy - ty) <= 80) idx.add(i);
+                if (bHit && cx > 880 && Math.abs(cy - ty) <= 80) idx.add(i);
             }
             if (!idx.isEmpty()) {
                 final int chosenIdx;
@@ -190,12 +193,12 @@ public class AlipayFarmBot extends BaseTaskBot {
             List<Item> nodes = uiNodes();
             boolean found = findText(bl, "做任务集肥料") != null || findText(nodes, "做任务集肥料") != null;
             if (found) return true;
-            Item b = findText(bl, 900, 1280, 1700, 2772, "领肥料");
+            Item b = findText(bl, 900, 1280, 1800, 2600, "领肥料");
             if (b != null) { tapItem(b, 3.0); continue; }
-            // 农场主页右下「领肥料」小字 OCR 常漏识，用固定坐标点开「做任务集肥料」弹窗
+            // 农场主页右下「领肥料」小字 OCR 常漏识，用实测坐标点开「做任务集肥料」弹窗
             if (onAlipayFarmHome()) {
                 status("【支付宝农场】点击右下「领肥料」打开任务列表…");
-                tapV(1120, 2070);
+                tapV(1134, 2266);
                 sleep(3.0);
                 continue;
             }
@@ -257,9 +260,31 @@ public class AlipayFarmBot extends BaseTaskBot {
         } else if ("jd_sign".equals(kind)) {
             Item b = findText(ocr(), 0, 1280, 2200, 2772, "跳过");
             if (b != null) tapItem(b, 2.0);
-            b = findText(ocr(), 0, 1280, 1000, 2772, "签到领豆");
+            b = findText(ocr(), 0, 1280, 1000, 2000, "签到领豆", "领支金豆");
             if (b != null) tapItem(b, 2.5);
-            sleep(2);
+            // 签到后可能弹出「浪漫餐厅完成9个订单…去完成」推广，按返回关掉，绝不点去完成
+            if (findText(ocr(), "完成9个订单") != null) back(1.5);
+            sleep(1.5);
+            returnToFarmPanel();
+        } else if ("jd_collect".equals(kind)) {
+            Item b = findText(ocr(), 0, 1280, 1000, 2000, "签到领豆", "领支金豆");
+            if (b != null) tapItem(b, 2.5);
+            // 「攒金豆免费拿好礼」子页里全是游戏/充值/抽签入口，直接退回，不碰任何按钮
+            if (findText(ocr(), "攒金豆免费拿好礼") != null) back(1.5);
+            sleep(1.5);
+            returnToFarmPanel();
+        } else if ("haowu".equals(kind)) {
+            // 「浏览得奖励」页：多档连续浏览奖励，光停留不计时要持续滑动，
+            // 每档满了点一次顶部「立即领/后领取」，最后离开页面让农场刷新任务进度。
+            // 红线：只滑动和点顶部领奖，绝不点商品卡或「下单立得…」。
+            for (int k = 1; k <= 14; k++) {
+                checkStop();
+                swipeVertical(2100, 900, 450, 3.5);
+                if (k == 6) runBrowseClaim();
+            }
+            runBrowseClaim();
+            back(1.5);
+            returnToFarmPanel();
         } else if ("jd_home".equals(kind)) {
             Item b = findText(ocr(), 0, 1280, 2100, 2772, "从常用访问金豆");
             if (b != null) tapItem(b, 3.0);
@@ -292,6 +317,22 @@ public class AlipayFarmBot extends BaseTaskBot {
         }
     }
 
+    /** 从金豆夺宝/逛好物等落地页逐级退回「做任务集肥料」面板，不经过支付宝首页。 */
+    private void returnToFarmPanel() {
+        for (int i = 0; i < 6; i++) {
+            checkStop();
+            List<Item> bl = ocr();
+            if (findText(bl, "做任务集肥料") != null) return;
+            if (findText(bl, "支付宝·芭芭农场") != null) {
+                Item b = findText(bl, 900, 1280, 1800, 2600, "领肥料");
+                if (b != null) tapItem(b, 2.5);
+                else { tapV(1134, 2266); sleep(2.5); }
+                continue;
+            }
+            back(1.5);
+        }
+    }
+
     /** 橙色「领取」按钮颜色+矩形检测：白字橙底，无障碍节点与 OCR 都常漏读，按颜色最可靠。 */
     private List<Item> orangeClaimButtons() {
         List<Item> out = new ArrayList<>();
@@ -318,7 +359,7 @@ public class AlipayFarmBot extends BaseTaskBot {
                 int w = (int) (r.width * sx), h = (int) (r.height * sy);
                 int x1 = (int) (r.x * sx), y1 = (int) (r.y * sy);
                 int cx = x1 + w / 2, cy = y1 + h / 2;
-                if (w >= 180 && w <= 280 && h >= 60 && h <= 115
+                if (w >= 100 && w <= 300 && h >= 45 && h <= 125
                         && cx > 900 && cy >= 950 && cy <= VH - 60) {
                     // 实心橙底「领取」内部橙色占比约 0.83；描边「继续玩 / 更多肥料」约 0.22
                     Mat inner = null;
@@ -485,13 +526,13 @@ public class AlipayFarmBot extends BaseTaskBot {
         if (!inPage) return;
         upToTop(10);
         int clicked = 0;
-        for (int i = 0; i < 30; i++) {
+        for (int i = 0; i < 8; i++) {
             checkStop();
             bl = ocr();
             List<Item> ts = new ArrayList<>();
             for (Item b : bl) {
                 String t = b.label;
-                if (!t.contains("立即领") || t.contains("立即领取") || t.contains("已领取")) continue;
+                if (!(t.contains("立即领") || t.contains("后领取")) || t.contains("立即领取") || t.contains("已领取")) continue;
                 if (b.cx() < 260) continue;
                 ts.add(b);
             }

@@ -172,7 +172,7 @@ public class ZddGuangguangBot extends BaseTaskBot {
             String d = (n.desc == null ? "" : n.desc).replace(" ", "");
             String t = n.label.replace(" ", "");
             if ((d.equalsIgnoreCase("close") || d.contains("关闭") || t.equals("×") || t.equals("X"))
-                    && n.cx() > 900 && n.cy() < 1000) {
+                    && n.cx() > 900 && n.cy() < 1300) {
                 tapV(n.cx(), n.cy());
                 sleep(1.5);
                 return true;
@@ -183,32 +183,41 @@ public class ZddGuangguangBot extends BaseTaskBot {
         return true;
     }
 
-    /** 点击种豆主页右下角的黄色「赚收获值」按钮（文字可能画在图里，三级兜底）。 */
+    /** 点击种豆主页右下角的黄色「赚收获值」按钮（文字可能画在图里，三级兜底）。
+     *  弹窗是 H5，点完要循环复核不要只睡 2 秒就判失败。 */
     private boolean tapEarnHarvest() {
+        boolean tapped = false;
         List<Item> ns = validNodes();
         for (Item n : ns) {
             String t = n.label.replace(" ", "");
-            if (t.equals("赚收获值") && n.cx() > 800 && n.cy() > 1600) {
+            if (t.contains("赚收获值") && !t.contains("更多") && n.cx() > 800 && n.cy() > 1350) {
                 tapV(n.cx(), n.cy());
-                sleep(2.0);
-                return true;
+                tapped = true;
+                break;
             }
         }
-        List<Item> os = blocks();
-        for (Item o : os) {
-            String t = o.label.replace(" ", "");
-            if (t.contains("赚收获值") && !t.contains("更多") && o.cx() > 850 && o.cy() > 1600) {
-                tapV(o.cx(), o.cy());
-                sleep(2.0);
-                return true;
+        if (!tapped) {
+            List<Item> os = blocks();
+            for (Item o : os) {
+                String t = o.label.replace(" ", "");
+                if (t.contains("赚收获值") && !t.contains("更多") && o.cx() > 800 && o.cy() > 1350) {
+                    tapV(o.cx(), o.cy());
+                    tapped = true;
+                    break;
+                }
             }
         }
-        if (isZddMainIn(ns)) {
+        if (!tapped && isZddMainIn(ns)) {
+            // 实测主界面右下角黄色按钮在 (1148,1890) 附近
             tapV(1148, 1890);
-            sleep(2.0);
-            return true;
+            tapped = true;
         }
-        return false;
+        if (!tapped) return false;
+        for (int w = 0; w < 5; w++) {
+            sleep(1.0);
+            if (isTaskPanelNow() && !zddPopupShown()) return true;
+        }
+        return isTaskPanelNow();
     }
 
     /** 在京东首页点击「种豆得豆」入口。只点展开态正常行位置（y 600..780），避开搜索框重叠区的屏外假坐标。 */
@@ -234,7 +243,7 @@ public class ZddGuangguangBot extends BaseTaskBot {
             String d = (n.desc == null ? "" : n.desc).replace(" ", "");
             String t = n.label.replace(" ", "");
             if ((d.equalsIgnoreCase("close") || d.contains("关闭") || t.equals("×") || t.equals("X"))
-                    && n.cx() > 900 && n.cy() < 1000) {
+                    && n.cx() > 900 && n.cy() < 1300) {
                 tapV(n.cx(), n.cy());
                 sleep(1.5);
                 return true;
@@ -330,7 +339,11 @@ public class ZddGuangguangBot extends BaseTaskBot {
                 if (!isJd()) continue;
             }
             if (isTaskPanelNow()) return true;
-            dismissZddPopup();
+            if (dismissZddPopup()) {
+                sleep(1.0);
+                if (isTaskPanelNow()) return true;
+                continue;
+            }
             if (isTaskPanelNow()) return true;
 
             List<Item> ns = validNodes();

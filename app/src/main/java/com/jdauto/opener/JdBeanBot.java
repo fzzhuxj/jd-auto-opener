@@ -64,12 +64,20 @@ public class JdBeanBot extends BaseTaskBot {
     }
 
     private void checkSecurity() {
-        if (isSecurityCheck(sense())) throw new SecurityCheckException();
+        // 必须实时取节点：sense() 缓存可能残留上一页的安全验证文案造成误判停机
+        invalidate();
+        if (isSecurityCheck(uiNodes())) throw new SecurityCheckException();
     }
 
     private boolean isBeanPage() {
         if (!pkg().contains(JD_PKG)) return false;
-        String all = joinAll(sense());
+        String all = joinAll(uiNodes());
+        if (isBeanAll(all)) return true;
+        // 无障碍节点偶发不全时再用屏幕 OCR 兜底
+        return isBeanAll(joinAll(ocr()));
+    }
+
+    private boolean isBeanAll(String all) {
         // 京豆余额卡「4250京豆 / 可抵42.50元」是最稳的特征：「查看明细」「做任务解锁刮卡」OCR 常漏读
         return all.contains("可抵") && all.contains("京豆")
                 || (all.contains("查看明细") && (all.contains("刮卡") || all.contains("京豆")))
@@ -90,7 +98,9 @@ public class JdBeanBot extends BaseTaskBot {
         for (Item it : nodes) {
             if (!it.valid()) continue;
             boolean hit = exact ? it.label.trim().equals(kw) : it.hit(kw);
-            if (hit) return new Pos(it.cx(), it.cy());
+            // 无障碍偶发返回几万的畸形 bounds：只返回屏内真实坐标，避免一路白点屏外坐标
+            if (hit && it.cx() >= 0 && it.cx() < VW && it.cy() >= 0 && it.cy() < VH)
+                return new Pos(it.cx(), it.cy());
         }
         return null;
     }
@@ -157,6 +167,8 @@ public class JdBeanBot extends BaseTaskBot {
     }
 
     private boolean ensureJd() {
+        // 京东金融常抢焦点卡在签到领现金页：先清掉它再拉京东商城
+        if (pkg().contains("com.jd.jrapp")) killPkg("com.jd.jrapp");
         if (!pkg().contains(JD_PKG)) {
             status("正在拉起京东…");
         }
@@ -328,7 +340,48 @@ public class JdBeanBot extends BaseTaskBot {
         return result;
     }
 
+    /** 无障碍整行节点版待办识别：面板行形如「逛精选活动 浏览6s，刮卡次数 加1次 去浏览」，
+     *  系统拒绝截图时不必等 OCR，直接靠节点跑完全部浏览/领取。 */
+    private List<Pending> getPendingNodes(List<Item> nodes) {
+        List<Pending> out = new ArrayList<>();
+        for (Item it : nodes) {
+            if (!it.valid()) continue;
+            String t = it.label.replace(" ", "");
+            if (t.length() <= 10 || it.cy() < 1250 || it.cy() >= VH) continue;
+            String act = null;
+            if (t.contains("去浏览")) act = "去浏览";
+            else if (t.contains("去刮卡")) act = "去刮卡";
+            else if (t.contains("立即领取") || t.contains("去领取")) act = "领取";
+            else if (t.contains("去完成") && t.contains("从我的-京豆访问")) act = "去完成";
+            if (act == null) continue;
+            // 与 getPending 一致的安全边界：小游戏、下单、邀请、下载、桌面小组件等一律不碰
+            if (containsAny(t, "玩一玩", "玩游戏", "闯关", "通过1关", "添加桌面小组件",
+                    "邀请好友", "去下单", "买好物", "百度", "PLUS会员", "京东健康",
+                    "下载APP", "下载app", "订阅刮京豆", "访问互动游戏")) continue;
+            boolean skip = false;
+            for (String kw : skipKeywords) {
+                if (t.contains(kw)) { skip = true; break; }
+            }
+            if (skip) continue;
+            String name = t;
+            for (String suffix : new String[]{"去浏览", "去刮卡", "去完成", "立即领取", "去领取"}) {
+                int idx = name.lastIndexOf(suffix);
+                if (idx > 0) name = name.substring(0, idx);
+            }
+            double bx = Math.min(it.x2 - 60, 1093);
+            out.add(new Pending("去刮卡".equals(act) || "去浏览".equals(act) ? 0 : 3,
+                    act, name, bx, it.cy()));
+        }
+        Collections.sort(out, (a, b) -> Integer.compare(a.prio, b.prio));
+        return out;
+    }
+
     private List<Pending> collectPending() {
+        List<Pending> fromNodes = getPendingNodes(uiNodes());
+        if (!fromNodes.isEmpty()) {
+            android.util.Log.i("JdAutoBot", "[京豆] collectPending by NODES=" + fromNodes.size());
+            return fromNodes;
+        }
         Map<String, Pending> seen = new LinkedHashMap<>();
         int empty = 0;
         for (int i = 0; i < 6; i++) {
@@ -386,11 +439,52 @@ public class JdBeanBot extends BaseTaskBot {
         return n;
     }
 
-    /** 面板横幅「做任务解锁京豆刮卡」+ 至少 1 行动作，或面板区 ≥2 行动作才算真面板；主页「全部任务/浏览6s」不算。 */
+    /** 面板判定：主页下方「京豆抵现金」商品流也有「立即领取/去领取」，不能光数右侧短按钮，
+     *  必须认面板专属标题「做任务解锁京豆刮卡 + 每日更新」或 ≥3 行「刮卡次数/浏览6s」副标题。 */
     private boolean panelShown(List<Item> screen) {
         if (screen == null || screen.isEmpty()) return false;
-        int raw = rawActionRows(screen);
-        return (joinAll(screen).contains("做任务解锁京豆刮卡") && raw >= 1) || raw >= 2;
+        String all = joinAll(screen);
+        boolean title = all.contains("做任务解锁京豆刮卡") && all.contains("每日更新");
+        int subtitle = 0;
+        for (Item it : screen) {
+            if (!it.valid()) continue;
+            String t = it.label.replace(" ", "");
+            if (it.cy() >= 1250 && (t.contains("刮卡次数") || t.contains("浏览6s"))) subtitle++;
+        }
+        return (title && subtitle >= 1) || subtitle >= 3;
+    }
+
+    /** 无障碍节点版面板判定：面板行是整行文本（如「逛精选活动 浏览6s，刮卡次数 加1次 去浏览」），
+     *  和 OCR 的短按钮行不一样，不能用 rawActionRows；无障碍截图偶发失败时用它兜底。 */
+    private boolean panelShownNodes(List<Item> nodes) {
+        if (nodes == null || nodes.isEmpty()) return false;
+        int rows = 0;
+        for (Item it : nodes) {
+            if (!it.valid()) continue;
+            String t = it.label.replace(" ", "");
+            // 主页也有「做任务解锁刮卡」横幅，不能单凭标题判断；只认面板里的任务整行
+            if (it.cy() >= 1200 && it.cy() < VH
+                    && (t.contains("去浏览") || t.contains("去刮卡") || t.contains("去完成")
+                    || t.contains("待刮卡") || t.contains("立即领取"))
+                    && (t.contains("刮卡次数") || t.contains("浏览") || t.contains("访问成功")
+                    || t.contains("完成访问") || t.length() <= 6)) {
+                rows++;
+            }
+        }
+        return rows >= 2;
+    }
+
+    /** 无障碍节点 + OCR 双通道判定，优先节点（零延迟），任一命中即认为面板已打开。 */
+    private boolean panelOpened(List<Item> screen) {
+        if (panelShownNodes(uiNodes())) {
+            android.util.Log.i("JdAutoBot", "[京豆] panelOpened by NODES");
+            return true;
+        }
+        if (panelShown(screen)) {
+            android.util.Log.i("JdAutoBot", "[京豆] panelOpened by OCR");
+            return true;
+        }
+        return false;
     }
 
     /** 真正点开「做任务解锁京豆刮卡」弹窗；绝不能把主页红按钮上的文字当成弹窗已打开。 */
@@ -414,30 +508,45 @@ public class JdBeanBot extends BaseTaskBot {
                     if (navTries++ < 2 && navigateToBean()) continue;
                 }
             }
-            List<Item> screen = ocr(); // 只认屏幕像素，避免背景隐藏节点误判
-            // 已经打开任务弹窗（右侧出现「去浏览 / 去刮卡」按钮）
+            // 节点通道零延迟，优先用节点判定；节点不足时才等 OCR（系统拒绝截图时只需 1 次兜底）
+            List<Item> ns = uiNodes();
+            if (panelShownNodes(ns)) return true;
+            Pos nodePos = findItem(ns, "全部任务", false);
+            List<Item> screen = nodePos == null ? ocr() : new ArrayList<Item>();
             if (panelShown(screen)) return true;
+            boolean panelHint = panelShownNodes(ns)
+                    || joinAll(screen).contains("做任务解锁京豆刮卡")
+                    || joinAll(screen).contains("做任务解锁刮卡") || rawActionRows(screen) >= 1;
+            if (panelHint) {
+                for (int w = 0; w < 4; w++) {
+                    sleep(0.9);
+                    if (panelShownNodes(uiNodes()) || panelOpened(ocr())) return true;
+                }
+            }
             // 主页「立即刮卡」由每轮开头的 scratchAll() 处理，不能当成面板已打开
-            // 入口也只用屏幕 OCR：面板打开后隐藏节点里仍有主页「全部任务」，会误点把面板关掉
+            // 入口也只用屏内真实坐标：面板打开后隐藏节点里仍有主页「全部任务」，会误点把面板关掉
             boolean beanPage = isBeanPage();
-            Pos pos = findItem(screen, "全部任务", false);
-            if (pos == null) pos = findItem(sense(), "全部任务", false);
-            if (pos == null) pos = findItem(screen, "做任务解锁刮卡", false);
-            if (pos == null) pos = findItem(screen, "做任务解锁京豆刮卡", false);
-            // ML Kit 偶发漏读「全部任务」小字：确认在京豆页时用实测坐标兜底
-            if (pos == null && beanPage) pos = new Pos(1118, 976);
+            Pos pos = null;
+            if (!panelHint) {
+                pos = nodePos;
+                if (pos == null) pos = findItem(screen, "全部任务", false);
+                if (pos == null) pos = findItem(screen, "做任务解锁刮卡", false);
+                if (pos == null) pos = findItem(screen, "做任务解锁京豆刮卡", false);
+                // ML Kit 偶发漏读「全部任务」小字：按京东页面实测坐标兜底（改版后 y 在 976~1014 间浮动）
+                if (pos == null && beanPage) pos = new Pos(1118, (i % 2 == 0) ? 1014 : 976);
+            }
             if (pos != null) {
                 tapPanelEntry(pos);
-                List<Item> after = ocr();
-                if (panelShown(after)) return true;
-                StringBuilder right = new StringBuilder();
-                for (Item a : after) {
-                    if (a.cx() > VW * 0.7 && a.cy() > 1200) {
-                        right.append(a.label).append('@').append((int) a.cx()).append(',').append((int) a.cy()).append(' ');
-                    }
+                // 面板是 H5，渲染要 2~5 秒：多次复核，绝不能点一次没渲染完就判定失败再点第二下把面板点关
+                boolean opened = false;
+                for (int w = 0; w < 5; w++) {
+                    sleep(1.0);
+                    if (panelShownNodes(uiNodes())) { opened = true; break; }
+                    if (w >= 3 && panelShown(ocr())) { opened = true; break; }
                 }
+                if (opened) return true;
                 android.util.Log.i("JdAutoBot", "[京豆] 点入口后未见面板行 at (" + (int) pos.x + "," + (int) pos.y
-                        + ") raw=" + rawActionRows(after) + " right=" + right);
+                        + ") nodesPanel=" + panelShownNodes(uiNodes()));
             } else {
                 closePopups();
                 // 页面可能滚进「京豆抵现金」商品流把「全部任务」顶出屏幕，下拉回顶再找入口
@@ -445,7 +554,7 @@ public class JdBeanBot extends BaseTaskBot {
                 sleep(1.0);
             }
         }
-        return panelShown(ocr());
+        return panelShownNodes(uiNodes()) || panelShown(ocr());
     }
 
     private void doPointGoods() {
@@ -545,6 +654,7 @@ public class JdBeanBot extends BaseTaskBot {
                 }
 
                 List<Pending> pending = collectPending();
+                android.util.Log.i("JdAutoBot", "[京豆] collectPending=" + pending.size());
                 if (pending.isEmpty()) {
                     if (backToBean(9) && scratchAll() > 0) continue;
                     status("【京豆】无待办按钮，全部完成（" + statSummary() + "）");
