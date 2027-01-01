@@ -159,7 +159,7 @@ public class MainActivity extends Activity {
         LinearLayout amCard = card(root);
         amCard.addView(moduleTitle("5  支付宝会员（福利任务 + 换一换）", "#6A1B9A"));
         LinearLayout amRow = hrow(amCard, 0, 0);
-        addLeftBtn(amRow, "立即运行", "#7B1FA2", v -> launchJob("alimember", "开始支付宝会员两轮任务"));
+        addLeftBtn(amRow, "立即运行", "#7B1FA2", v -> launchJob("alimember", "开始支付宝会员十轮任务"));
         aliMemberStatusView = sideStatusBox(amRow);
 
         TextView foot = text("需安卓11+。京东遇安全验证会停，手动验证后点单跑补跑。", 11, false);

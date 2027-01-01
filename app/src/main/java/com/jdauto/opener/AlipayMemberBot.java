@@ -9,14 +9,14 @@ import java.util.regex.Pattern;
 
 /**
  * 支付宝会员「签到领积分」福利任务：
- * 当前页的「去完成」任务逐项做一遍，点底部「换一换」换一批，默认执行 5 轮（可用 --ei rounds N 覆盖）。
+ * 当前页的「去完成」任务逐项做一遍，点底部「换一换」换一批，默认执行 10 轮（可用 --ei rounds N 覆盖）。
  * 安全红线：涉及转入资金、开户、下单、充值、使用红包、连续签到、
  * 猜价格、加入群组、理财、蚂蚁财富的任务一律跳过；
  * 进入页面后只做浏览/领取，不点任何购买、转入、开通按钮。
  */
 public class AlipayMemberBot extends BaseTaskBot {
-    /** 可通过 BotRunnerActivity 的 rounds extra 临时指定轮数，跑完恢复默认 5 轮。 */
-    public static int requestedRounds = 5;
+    /** 可通过 BotRunnerActivity 的 rounds extra 临时指定轮数，跑完恢复默认 10 轮。 */
+    public static int requestedRounds = 10;
     private static final String ALIPAY_PKG = "com.eg.android.AlipayGphone";
     private static final Pattern P_NUM = Pattern.compile("\\d+");
     private static class Hit {
@@ -315,7 +315,7 @@ public class AlipayMemberBot extends BaseTaskBot {
         int before = points();
         int totalDone = 0;
         int rounds = Math.max(1, Math.min(20, requestedRounds));
-        requestedRounds = 5;
+        requestedRounds = 10;
         for (int round = 1; round <= rounds; round++) {
             checkStop();
             if (!enterSignPage()) {
