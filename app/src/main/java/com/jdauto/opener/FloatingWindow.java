@@ -190,18 +190,30 @@ public class FloatingWindow {
         uiHandler.removeCallbacks(autoFold);
         if (on) uiHandler.postDelayed(autoFold, 12_000L);
         detailRow.setVisibility(on ? View.VISIBLE : View.GONE);
-        pillTv.setText(on ? "▼ 收起" : (paused ? "⏸ 已暂停·点开继续" : "▶ 点开"));
-        if (on) statusTv.setText(lastStatusText);
+        if (pillTv != null) pillTv.setText(on ? "▼ 收起" : (paused ? "⏸ 已暂停·点开继续" : "▶ 点开"));
+        if (on && statusTv != null) statusTv.setText(lastStatusText);
         if (view != null && wm != null) {
             try { wm.updateViewLayout(view, lp); } catch (Exception ignored) {}
         }
     }
 
+    /** 延迟到主线程执行 UI 更新前先确认浮窗还在，避免 hide() 后回调触发空指针崩溃。 */
+    private void postText(final TextView target, final String text) {
+        if (target == null || view == null) return;
+        try {
+            target.post(() -> {
+                if (view == null || (target != statusTv && target != pillTv && target != pauseBtn)) return;
+                try { target.setText(text); } catch (Exception ignored) {}
+            });
+        } catch (Exception ignored) {}
+    }
+
     public synchronized void update(String text) {
         lastStatusText = text == null ? "" : text;
         lastStatusAt = System.currentTimeMillis();
-        if (statusTv != null && expanded) {
-            statusTv.post(() -> statusTv.setText(lastStatusText));
+        final TextView tv = statusTv;
+        if (tv != null && expanded) {
+            postText(tv, lastStatusText);
         }
     }
 
@@ -210,14 +222,15 @@ public class FloatingWindow {
         if (view == null) return;
         if (System.currentTimeMillis() - lastStatusAt > 90_000L) {
             String tip = "⚠ 可能卡住 · " + (fallback == null ? "点开看状态" : fallback);
-            if (statusTv != null) statusTv.post(() -> statusTv.setText(tip));
-            if (pillTv != null && !expanded) pillTv.post(() -> pillTv.setText("⚠ 可能卡住 · 点开"));
+            postText(statusTv, tip);
+            if (!expanded) postText(pillTv, "⚠ 可能卡住 · 点开");
         }
     }
 
     public synchronized boolean isVisible() { return view != null; }
 
     public synchronized void hide() {
+        uiHandler.removeCallbacksAndMessages(null);
         if (view != null && wm != null) {
             try { wm.removeView(view); } catch (Exception ignored) {}
         }
@@ -248,17 +261,16 @@ public class FloatingWindow {
         paused = false;
         if (pauseBtn != null) pauseBtn.setText("暂停");
         update("⏹ 已完全停止任务");
-        if (pillTv != null) pillTv.post(() -> pillTv.setText("⏹ 已停止"));
+        postText(pillTv, "⏹ 已停止");
         uiHandler.postDelayed(this::hide, 1500L);
     }
 
     /** 来电自动暂停/恢复时同步浮窗按钮与胶囊文案，保证显示和实际状态一致。 */
     public synchronized void syncPause(boolean on, String pillHint) {
         paused = on;
-        if (pauseBtn != null) pauseBtn.post(() -> pauseBtn.setText(on ? "继续" : "暂停"));
-        if (pillTv != null) pillTv.post(() -> pillTv.setText(
-                expanded ? "▼ 收起" : (on ? (pillHint == null ? "⏸ 已暂停·点开继续" : pillHint) : "▶ 点开")));
-        if (statusTv != null && expanded) statusTv.post(() -> statusTv.setText(lastStatusText));
+        postText(pauseBtn, on ? "继续" : "暂停");
+        postText(pillTv, expanded ? "▼ 收起" : (on ? (pillHint == null ? "⏸ 已暂停·点开继续" : pillHint) : "▶ 点开"));
+        if (expanded) postText(statusTv, lastStatusText);
     }
 
     private Button makeBtn(String label, String hex) {
